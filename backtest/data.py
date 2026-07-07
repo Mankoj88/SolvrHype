@@ -90,10 +90,14 @@ def load_ctx_snapshots(
     data_dir: Optional[Path] = None,
     start_ms: Optional[int] = None,
     end_ms: Optional[int] = None,
+    include_regime: bool = False,
 ) -> list[dict]:
     """Load ctx snapshots as [{'ts': ms, 'assets': {asset: ctx_dict}}, ...],
     sorted by ts. ctx_dict keeps only CTX_FIELDS (the keys the entry pipeline
-    reads). Malformed lines are skipped (the live writer is best-effort)."""
+    reads). With include_regime=True each snapshot also carries the recorded
+    'regime' block (btc_chg_24h_pct, pct_assets_down, ...) for the stage-2
+    filter hypotheses. Malformed lines are skipped (the live writer is
+    best-effort)."""
     d = Path(data_dir or DATA_DIR) / "ctx_snapshots"
     snapshots: list[dict] = []
     for path in sorted(d.glob("*.jsonl")):
@@ -114,7 +118,10 @@ def load_ctx_snapshots(
                 assets = {}
                 for name, ctx in (raw.get("assets") or {}).items():
                     assets[name] = {k: ctx.get(k) for k in CTX_FIELDS}
-                snapshots.append({"ts": ts, "assets": assets})
+                snap = {"ts": ts, "assets": assets}
+                if include_regime:
+                    snap["regime"] = raw.get("regime") or {}
+                snapshots.append(snap)
     snapshots.sort(key=lambda s: s["ts"])
     return snapshots
 

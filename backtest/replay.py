@@ -118,7 +118,22 @@ class SpotReplay:
         start_ms: int,
         end_ms: int,
         initial_capital: float,
+        entry_filter=None,
+        gate_cache: Optional[dict] = None,
+        psar_cache: Optional[dict] = None,
     ):
+        """entry_filter: optional stage-2 hypothesis hook, called as
+        entry_filter(now_ms, asset) -> bool (True = allow) for every signal
+        that PASSED the entry gate, before it joins the per-cycle signal list.
+        It vetoes entries without touching the gate itself; a rejected signal
+        frees its slot in the 3-signal cap for the next candidate (where a
+        live contextual gate would sit). None = stage-1 baseline behavior.
+
+        gate_cache / psar_cache: optional dicts shared across replays to
+        memoize evaluate_entry verdicts keyed (asset, tick) and PSAR
+        favors-hold results — both are deterministic and independent of
+        position/filter state, so sharing them across a grid of filter runs
+        changes nothing but runtime."""
         self._candles = candles
         self._t_index = {a: df.index.values for a, df in candles.items()}
         self._snapshots = snapshots
@@ -126,6 +141,9 @@ class SpotReplay:
         self.start_ms = int(start_ms)
         self.end_ms = int(end_ms)
         self.cash = float(initial_capital)
+        self.entry_filter = entry_filter
+        self._gate_cache = gate_cache
+        self._psar_cache = psar_cache
 
         self.positions: dict[str, SimPosition] = {}
         self.cooldown_until: dict[str, int] = {}
@@ -134,6 +152,7 @@ class SpotReplay:
         self.diag = {
             "ticks": 0, "gap_ticks": 0, "slots_full_ticks": 0,
             "funding_window_blocked_ticks": 0, "signals": 0,
+            "gate_passes": 0, "rejected_by_filter": 0,
             "entries": 0, "rejected_cooldown": 0, "rejected_size": 0,
         }
 
@@ -185,6 +204,14 @@ class SpotReplay:
         causal, so including the current bar's row cannot leak its outcome
         into the -2 comparison. Unavailable/short data -> False (allow close),
         like live."""
+        if self._psar_cache is not None and (asset, now_ms) in self._psar_cache:
+            return self._psar_cache[(asset, now_ms)]
+        result = self._psar_favors_hold_uncached(asset, now_ms)
+        if self._psar_cache is not None:
+            self._psar_cache[(asset, now_ms)] = result
+        return result
+
+    def _psar_favors_hold_uncached(self, asset: str, now_ms: int) -> bool:
         arr = self._t_index.get(asset)
         if arr is None:
             return False
@@ -199,6 +226,24 @@ class SpotReplay:
             return float(sar.iloc[-2]) < float(df["close"].iloc[-2])
         except Exception:
             return False
+
+    def _gate_verdict(self, asset: str, now_ms: int) -> Optional[tuple[bool, float]]:
+        """Cached entry-gate verdict for (asset, tick): (passed, entry_px), or
+        None when candle data is insufficient. Deterministic in (asset, tick) —
+        independent of positions and filters — hence safely memoizable across
+        replays."""
+        key = (asset, now_ms)
+        if self._gate_cache is not None and key in self._gate_cache:
+            return self._gate_cache[key]
+        df = self._scan_df(asset, now_ms)
+        if df is None or len(df) < MIN_BARS_NEEDED:
+            verdict = None
+        else:
+            passed, details = evaluate_entry(df)
+            verdict = (passed, details["close"])
+        if self._gate_cache is not None:
+            self._gate_cache[key] = verdict
+        return verdict
 
     # ----------------------------------------------------------------- sizing
 
@@ -296,17 +341,22 @@ class SpotReplay:
 
         signals = []
         for asset, _day_vol in self._stage1_candidates(now_ms, snap):
-            df = self._scan_df(asset, now_ms)
-            if df is None or len(df) < MIN_BARS_NEEDED:
+            verdict = self._gate_verdict(asset, now_ms)
+            if verdict is None:
                 continue
-            passed, details = evaluate_entry(df)
-            if passed:
-                signals.append((asset, details))
-                if len(signals) >= SIGNALS_PER_CYCLE_CAP:
-                    break
+            passed, gate_entry_px = verdict
+            if not passed:
+                continue
+            self.diag["gate_passes"] += 1
+            if self.entry_filter is not None and not self.entry_filter(now_ms, asset):
+                self.diag["rejected_by_filter"] += 1
+                continue
+            signals.append((asset, gate_entry_px))
+            if len(signals) >= SIGNALS_PER_CYCLE_CAP:
+                break
         self.diag["signals"] += len(signals)
 
-        for asset, details in signals:
+        for asset, entry_px in signals:   # entry_px = latest closed close
             if len(self.positions) >= MAX_OPEN_POSITIONS:
                 break
             size_usd = self._position_size()
@@ -316,7 +366,6 @@ class SpotReplay:
             if now_ms < self.cooldown_until.get(asset, 0):
                 self.diag["rejected_cooldown"] += 1
                 continue
-            entry_px = details["close"]     # signal.price = latest closed close
             size_coin = size_usd / entry_px
             fee = size_usd * TAKER_FEE_RATE
             self.cash -= size_usd + fee
