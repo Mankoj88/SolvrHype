@@ -24,6 +24,9 @@ data/
 *.db
 *.sqlite
 
+# Backtest input data (never commit market data / live DB copies)
+backtest/data_local/
+
 # Logs
 logs/
 *.log

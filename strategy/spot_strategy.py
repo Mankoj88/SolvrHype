@@ -36,6 +36,118 @@ TIMEFRAME_MS = {
     "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000,
 }
 
+# Widest window the entry conditions look back over (+2 for the closed-candle
+# contract: latest closed is iloc[-2], live candle iloc[-1] excluded).
+MIN_BARS_NEEDED = max(
+    SPOT["drop_lookback_candles"], SPOT["volume_lookback_candles"]
+) + 2
+
+
+def evaluate_entry(df: pd.DataFrame) -> tuple[bool, dict]:
+    """Pure spot entry gate — the exact Stage-2 pipeline scan() applies.
+
+    `df` is a raw 5m OHLCV DataFrame shaped like _fetch_5m_candles() output:
+    indexed by candle open time (ms), columns open/high/low/close/volume, with
+    the IN-PROGRESS candle at iloc[-1] and the latest CLOSED candle at
+    iloc[-2]. Every window below excludes iloc[-1], and all indicators are
+    causal, so the content of the last row never influences the verdict —
+    offline callers may pass a stub row there.
+
+    Returns (passed, details). `details["conds"]` holds the six named booleans
+    (below_ema60, ema_fast_below_slow, green, stoch_xover, macd_turn,
+    vol_burst); the remaining keys are the latest-closed-candle values scan()
+    logs and snapshots. The input df is NOT mutated.
+    """
+    if len(df) < MIN_BARS_NEEDED:
+        return False, {
+            "conds": {
+                "below_ema60": False, "ema_fast_below_slow": False,
+                "green": False, "stoch_xover": False,
+                "macd_turn": False, "vol_burst": False,
+            },
+            "insufficient_data": True,
+        }
+
+    # Compute indicators so df has stoch_rsi_k/d, macd_hist. The new
+    # helpers read stoch_k/stoch_d, so alias them after compute_stoch_rsi.
+    df = df.copy()
+    df = compute_stoch_rsi(
+        df,
+        length=SPOT["stoch_rsi_length"],
+        k_smooth=SPOT["stoch_rsi_k_smooth"],
+        d_smooth=SPOT["stoch_rsi_d_smooth"],
+        oversold=SPOT["stoch_rsi_oversold"],
+    )
+    df["stoch_k"] = df["stoch_rsi_k"]
+    df["stoch_d"] = df["stoch_rsi_d"]
+    df = compute_macd(
+        df,
+        fast=SPOT["macd_fast"],
+        slow=SPOT["macd_slow"],
+        signal=SPOT["macd_signal"],
+    )
+    df = compute_ema(
+        df,
+        fast=SPOT["ema_fast_period"],
+        slow=SPOT["ema_slow_period"],
+    )
+
+    # Entry conditions (all on the latest closed candle / windows).
+    drop_pct = compute_drop_pct(df, lookback=SPOT["drop_lookback_candles"])
+    close_last = float(df["close"].iloc[-2])
+    ema_fast_last = float(df["ema_fast"].iloc[-2])
+    ema_slow_last = float(df["ema_slow"].iloc[-2])
+    cond_below_ema = close_last < ema_slow_last
+    cond_ema_cross = ema_fast_last < ema_slow_last
+    cond_green = is_green_candle(df)
+    # Stoch-RSI golden cross within the last `stoch_cross_lookback` (=2)
+    # CLOSED candles, not just the single last-closed bar. Reuse the SAME
+    # `stoch_golden_cross` column + windowed .any() as the pure
+    # evaluate_spot_conditions() helper so inline and helper agree. The
+    # oversold constraint (config oversold=20) is already baked into the
+    # column by compute_stoch_golden_cross().
+    # INDEXING: the live (unclosed) candle is index -1 and is EXCLUDED by
+    # the `:-1` upper bound. For lb=2 the window is values[-3:-1] = the
+    # last two CLOSED candles (-3, -2); the cross may occur at the
+    # last-closed bar (-2) or the one before it (-3).
+    lb = SPOT["stoch_cross_lookback"]
+    gc_window = df["stoch_golden_cross"].values[-(lb + 1):-1]
+    cond_stoch = bool(gc_window.any())
+    cond_macd = is_macd_turning_from_negative(df)
+    cond_vol = has_concentrated_volume_burst(
+        df,
+        lookback=SPOT["volume_lookback_candles"],
+        multiplier=SPOT["volume_burst_multiplier"],
+        min_bars=SPOT["volume_burst_min_bars"],
+        max_bars=SPOT["volume_burst_max_bars"],
+    )
+
+    conds = {
+        "below_ema60": cond_below_ema,
+        "ema_fast_below_slow": cond_ema_cross,
+        "green": cond_green,
+        "stoch_xover": cond_stoch,
+        "macd_turn": cond_macd,
+        "vol_burst": cond_vol,
+    }
+
+    latest = df.iloc[-2]   # latest CLOSED candle (never iloc[-1])
+    avg_prev = df["volume"].iloc[-5:-2].mean()
+    vol_ratio = float(latest["volume"] / avg_prev) if avg_prev > 0 else 0.0
+    details = {
+        "conds": conds,
+        "close": close_last,
+        "ema_fast": ema_fast_last,
+        "ema_slow": ema_slow_last,
+        "stoch_k": float(latest["stoch_rsi_k"]),
+        "stoch_d": float(latest["stoch_rsi_d"]),
+        "macd_hist": float(latest["macd_hist"]),
+        "drop_pct": drop_pct,
+        "vol_ratio": vol_ratio,
+        "ts_ms": int(latest.name),
+    }
+    return all(conds.values()), details
+
 
 class SpotStrategy(BaseStrategy):
     strategy_type = "spot"
@@ -182,11 +294,7 @@ class SpotStrategy(BaseStrategy):
         n_stoch_fail = 0
         n_macd_fail = 0
         n_vol_burst_fail = 0
-        # Widest window the conditions look back over (+2 for the closed-candle
-        # contract: latest closed is iloc[-2], live candle iloc[-1] excluded).
-        min_bars_needed = max(
-            SPOT["drop_lookback_candles"], SPOT["volume_lookback_candles"]
-        ) + 2
+        min_bars_needed = MIN_BARS_NEEDED
         signals: list[TradeSignal] = []
         for i, (asset, ctx, mark, day_vol, drop_pct) in enumerate(capped):
             # Throttle untuk smoothing burst (defense in depth)
@@ -206,68 +314,20 @@ class SpotStrategy(BaseStrategy):
                 )
                 continue
 
-            # Compute indicators so df has stoch_rsi_k/d, macd_hist. The new
-            # helpers read stoch_k/stoch_d, so alias them after compute_stoch_rsi.
-            df = compute_stoch_rsi(
-                df,
-                length=SPOT["stoch_rsi_length"],
-                k_smooth=SPOT["stoch_rsi_k_smooth"],
-                d_smooth=SPOT["stoch_rsi_d_smooth"],
-                oversold=SPOT["stoch_rsi_oversold"],
-            )
-            df["stoch_k"] = df["stoch_rsi_k"]
-            df["stoch_d"] = df["stoch_rsi_d"]
-            df = compute_macd(
-                df,
-                fast=SPOT["macd_fast"],
-                slow=SPOT["macd_slow"],
-                signal=SPOT["macd_signal"],
-            )
-            df = compute_ema(
-                df,
-                fast=SPOT["ema_fast_period"],
-                slow=SPOT["ema_slow_period"],
-            )
-
-            # New entry conditions (all on the latest closed candle / windows).
-            drop_pct = compute_drop_pct(df, lookback=SPOT["drop_lookback_candles"])
-            close_last = float(df["close"].iloc[-2])
-            ema_fast_last = float(df["ema_fast"].iloc[-2])
-            ema_slow_last = float(df["ema_slow"].iloc[-2])
-            cond_below_ema = close_last < ema_slow_last
-            cond_ema_cross = ema_fast_last < ema_slow_last
-            cond_green = is_green_candle(df)
-            # Stoch-RSI golden cross within the last `stoch_cross_lookback` (=2)
-            # CLOSED candles, not just the single last-closed bar. Reuse the SAME
-            # `stoch_golden_cross` column + windowed .any() as the pure
-            # evaluate_spot_conditions() helper so inline and helper agree. The
-            # oversold constraint (config oversold=20) is already baked into the
-            # column by compute_stoch_golden_cross().
-            # INDEXING: the live (unclosed) candle is index -1 and is EXCLUDED by
-            # the `:-1` upper bound. For lb=2 the window is values[-3:-1] = the
-            # last two CLOSED candles (-3, -2); the cross may occur at the
-            # last-closed bar (-2) or the one before it (-3).
-            lb = SPOT["stoch_cross_lookback"]
-            gc_window = df["stoch_golden_cross"].values[-(lb + 1):-1]
-            cond_stoch = bool(gc_window.any())
-            cond_macd = is_macd_turning_from_negative(df)
-            cond_vol = has_concentrated_volume_burst(
-                df,
-                lookback=SPOT["volume_lookback_candles"],
-                multiplier=SPOT["volume_burst_multiplier"],
-                min_bars=SPOT["volume_burst_min_bars"],
-                max_bars=SPOT["volume_burst_max_bars"],
-            )
-
-            conds = {
-                "below_ema60": cond_below_ema,
-                "ema_fast_below_slow": cond_ema_cross,
-                "green": cond_green,
-                "stoch_xover": cond_stoch,
-                "macd_turn": cond_macd,
-                "vol_burst": cond_vol,
-            }
-            passed = all(conds.values())
+            # Pure entry gate (extracted): indicators + the six conditions.
+            # evaluate_entry never mutates df and reads only CLOSED candles.
+            passed, details = evaluate_entry(df)
+            conds = details["conds"]
+            drop_pct = details["drop_pct"]
+            close_last = details["close"]
+            ema_fast_last = details["ema_fast"]
+            ema_slow_last = details["ema_slow"]
+            cond_below_ema = conds["below_ema60"]
+            cond_ema_cross = conds["ema_fast_below_slow"]
+            cond_green = conds["green"]
+            cond_stoch = conds["stoch_xover"]
+            cond_macd = conds["macd_turn"]
+            cond_vol = conds["vol_burst"]
             if passed:
                 verdict = "PASS"
             else:
@@ -297,19 +357,17 @@ class SpotStrategy(BaseStrategy):
             if not passed:
                 continue
 
-            latest = df.iloc[-2]   # latest CLOSED candle (never iloc[-1])
-            stoch_k = float(latest["stoch_rsi_k"]) if pd.notna(latest["stoch_rsi_k"]) else float("nan")
-            avg_prev = df["volume"].iloc[-5:-2].mean()
-            vol_ratio = float(latest["volume"] / avg_prev) if avg_prev > 0 else 0.0
+            stoch_k = details["stoch_k"]
+            vol_ratio = details["vol_ratio"]
             signal = TradeSignal(
                 asset=asset,
-                price=float(latest["close"]),
-                timestamp_ms=int(latest.name),
+                price=details["close"],
+                timestamp_ms=details["ts_ms"],
                 reason="spot:below_ema60+ema_cross+green+stoch_xover+macd_turn+vol_burst",
                 indicators_snapshot={
-                    "stoch_k": float(latest["stoch_rsi_k"]),
-                    "stoch_d": float(latest["stoch_rsi_d"]),
-                    "macd_hist": float(latest["macd_hist"]),
+                    "stoch_k": details["stoch_k"],
+                    "stoch_d": details["stoch_d"],
+                    "macd_hist": details["macd_hist"],
                     "ema_fast": ema_fast_last,
                     "ema_slow": ema_slow_last,
                     "volume_ratio": vol_ratio,
