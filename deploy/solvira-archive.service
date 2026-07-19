@@ -1,0 +1,15 @@
+[Unit]
+Description=Solvira candle archiver — weekly 5m (day-partitioned) + 1h (deep refresh)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=solvr
+WorkingDirectory=/home/solvr/solvira
+ExecStart=/home/solvr/solvira/venv/bin/python scripts/archive_candles.py
+# Fully isolated from the live bot: separate process, read-only w.r.t. bot
+# state, writes only under data/candle_archive/. Keep it polite on the VPS.
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min

@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly Solvira candle archival (Sun 02:00 UTC)
+
+[Timer]
+OnCalendar=Sun *-*-* 02:00:00 UTC
+# Missed runs (VPS down at trigger time) fire at next boot — a skipped week
+# would mean permanently lost 5m history.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
