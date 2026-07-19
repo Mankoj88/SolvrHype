@@ -12,6 +12,9 @@ Archive layout (under DATA_DIR/candle_archive/ — gitignored via data/):
                                 existing files never rewritten — overlapping
                                 weekly runs heal gaps without duplicating
   1h/ASSET.json.gz              full ~5000-bar history, overwritten each run
+                                unless the new response holds <90% of the
+                                existing rows (short-response guard — deep
+                                history is unrecoverable past HL retention)
 
 File format matches the Stage-1 archive read by backtest/data.py:
   {"coin","interval","fields":["t","o","h","l","c","v","n"],"rows":[[...]]}
@@ -38,6 +41,8 @@ MAX_1H_BARS = 5_000  # API cap per candleSnapshot request (~208 days of 1h)
 FIELDS = ["t", "o", "h", "l", "c", "v", "n"]
 RETRIES = 3
 FAIL_THRESHOLD = 0.10  # >10% failed assets -> exit 1 so systemd marks failure
+MIN_1H_REFRESH_RATIO = 0.90  # new 1h rows must be >=90% of existing — small shrink
+                             # (delistings/API variance) ok, truncation blocked
 
 
 def default_data_dir() -> Path:
@@ -116,14 +121,35 @@ def archive_5m_asset(fetch, coin: str, archive_dir: Path, days: int, now_ms: int
     return {"days_written": written, "days_skipped": skipped}
 
 
-def refresh_1h_asset(fetch, coin: str, archive_dir: Path, now_ms: int) -> int:
+def existing_row_count(path: Path) -> int:
+    """Row count of an existing archive file; 0 when missing or unreadable so
+    a corrupt file never blocks the self-healing overwrite."""
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            return len(json.load(f).get("rows", []))
+    except Exception:
+        return 0
+
+
+def refresh_1h_asset(fetch, coin: str, archive_dir: Path, now_ms: int) -> dict:
     """Fetch max 1h history (~5000 bars) and OVERWRITE the asset file —
-    a full refresh is one request and self-heals any past corruption."""
+    a full refresh is one request and self-heals any past corruption.
+    Guard: a valid but SHORT response (<MIN_1H_REFRESH_RATIO of existing
+    rows) is dropped and the existing file kept, otherwise one shallow API
+    reply would silently destroy deep history."""
     candles = fetch(coin, "1h", now_ms - MAX_1H_BARS * HOUR_MS, now_ms) or []
+    rows = compact_rows(candles)
     path = archive_dir / "1h" / f"{coin}.json.gz"
+    existing = existing_row_count(path)
+    if len(rows) < existing * MIN_1H_REFRESH_RATIO:
+        logger.warning(
+            f"{coin}: existing {existing} rows, got {len(rows)} — "
+            f"1h refresh skipped (short response)"
+        )
+        return {"bars": 0, "skipped_short": 1}
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_payload(path, coin, "1h", compact_rows(candles))
-    return len(candles)
+    write_payload(path, coin, "1h", rows)
+    return {"bars": len(rows), "skipped_short": 0}
 
 
 def find_5m_gaps(archive_dir: Path, now_ms: int, lookback_days: int = 14) -> list:
@@ -171,11 +197,13 @@ def run(info, archive_dir: Path, days_5m: int = 10, skip_1h: bool = False,
             failed.add(coin)
         sleep(rate_sleep_s)
 
-    bars_1h = 0
+    bars_1h = skipped_short_1h = 0
     if not skip_1h:
         for coin in assets:
             try:
-                bars_1h += refresh_1h_asset(fetch, coin, archive_dir, now_ms)
+                res = refresh_1h_asset(fetch, coin, archive_dir, now_ms)
+                bars_1h += res["bars"]
+                skipped_short_1h += res["skipped_short"]
             except Exception as e:
                 logger.warning(f"1h refresh failed for {coin}: {e} — asset skipped")
                 failed.add(coin)
@@ -192,7 +220,8 @@ def run(info, archive_dir: Path, days_5m: int = 10, skip_1h: bool = False,
     logger.info(
         f"Summary: assets ok={len(assets) - len(failed)}/{len(assets)} failed={sorted(failed)} | "
         f"5m days written={days_written} skipped(existing)={days_skipped} | "
-        f"1h bars={bars_1h} | archive size={total_bytes / 1e6:.1f} MB | gaps={gaps}"
+        f"1h bars={bars_1h} 1h_skipped_short={skipped_short_1h} | "
+        f"archive size={total_bytes / 1e6:.1f} MB | gaps={gaps}"
     )
     return {
         "assets_total": len(assets),
@@ -200,6 +229,7 @@ def run(info, archive_dir: Path, days_5m: int = 10, skip_1h: bool = False,
         "days_written": days_written,
         "days_skipped": days_skipped,
         "bars_1h": bars_1h,
+        "1h_skipped_short": skipped_short_1h,
         "gaps": gaps,
         "archive_bytes": total_bytes,
     }

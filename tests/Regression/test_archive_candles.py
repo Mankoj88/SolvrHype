@@ -6,7 +6,9 @@ today (incomplete) never written, (b) idempotent — an existing day file is
 never rewritten, (c) alarmed — a missing past UTC day inside the 14-day
 window triggers the gap WARNING, and (d) resilient — a failing asset is
 skipped without aborting the run, with exit code 1 only when >10% of the
-universe failed. All fetches are mocked; zero network.
+universe failed, and (e) guarded — a valid but SHORT 1h response (<90% of
+existing rows) never replaces deep history. All fetches are mocked; zero
+network.
 """
 import gzip
 import json
@@ -19,9 +21,12 @@ from loguru import logger
 from scripts.archive_candles import (
     DAY_MS,
     archive_5m_asset,
+    compact_rows,
     exit_code,
     find_5m_gaps,
+    refresh_1h_asset,
     run,
+    write_payload,
 )
 
 pytestmark = pytest.mark.regression
@@ -29,6 +34,7 @@ pytestmark = pytest.mark.regression
 NOW_MS = int(datetime(2026, 7, 20, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
 TODAY_START = (NOW_MS // DAY_MS) * DAY_MS
 FIVE_MIN_MS = 300_000
+HOUR_MS = 3_600_000
 NO_SLEEP = lambda s: None  # noqa: E731
 
 
@@ -205,6 +211,101 @@ def test_over_ten_percent_failures_exits_nonzero(tmp_path):
 
 def test_empty_universe_exits_nonzero():
     assert exit_code({"assets_total": 0, "assets_failed": []}) == 1
+
+
+# ---------------------------------------------------------------------------
+# (e) 1h short-response guard: deep history never replaced by a shallow file
+# ---------------------------------------------------------------------------
+
+def seed_1h(archive, coin, n_rows):
+    """Existing 1h archive file with n_rows, timestamps starting at t=0 so
+    fresh (NOW-anchored) data is distinguishable from the seed."""
+    path = archive / "1h" / f"{coin}.json.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_payload(path, coin, "1h",
+                  compact_rows(make_candles(coin, "1h", 0, n_rows * HOUR_MS, HOUR_MS)))
+    return path
+
+
+def fetch_1h_bars(n):
+    """Fetch stub returning exactly n 1h bars ending at the requested end."""
+    def _fetch(coin, interval, start_ms, end_ms):
+        return make_candles(coin, interval, end_ms - n * HOUR_MS, end_ms, HOUR_MS)
+    return _fetch
+
+
+def test_1h_short_response_keeps_existing_file(tmp_path):
+    archive = tmp_path / "candle_archive"
+    path = seed_1h(archive, "BTC", 5000)
+    before = path.read_bytes()
+
+    warnings = []
+    sink_id = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+    try:
+        res = refresh_1h_asset(fetch_1h_bars(200), "BTC", archive, NOW_MS)
+    finally:
+        logger.remove(sink_id)
+
+    assert res == {"bars": 0, "skipped_short": 1}
+    assert path.read_bytes() == before, "short response overwrote deep history"
+    assert any(
+        "1h refresh skipped (short response)" in w and "BTC" in w
+        and "5000" in w and "200" in w
+        for w in warnings
+    )
+
+
+def test_1h_short_response_counted_in_run_summary(tmp_path):
+    archive = tmp_path / "candle_archive"
+    path = seed_1h(archive, "BTC", 5000)
+    before = path.read_bytes()
+
+    info = make_info(["BTC"])
+
+    def _short_1h(coin, interval, startTime, endTime):
+        if interval == "1h":
+            return make_candles(coin, interval, endTime - 200 * HOUR_MS, endTime, HOUR_MS)
+        return make_candles(coin, interval, startTime, endTime, FIVE_MIN_MS)
+
+    info.candles_snapshot = MagicMock(side_effect=_short_1h)
+
+    stats = run(info, archive, days_5m=1, skip_1h=False, now_ms=NOW_MS, sleep=NO_SLEEP)
+
+    assert stats["1h_skipped_short"] == 1
+    assert stats["assets_failed"] == [], "guard skip must not count as a failed asset"
+    assert path.read_bytes() == before
+    assert exit_code(stats) == 0
+
+
+def test_1h_full_response_overwrites_normally(tmp_path):
+    archive = tmp_path / "candle_archive"
+    path = seed_1h(archive, "BTC", 5000)
+
+    res = refresh_1h_asset(fetch_1h_bars(5000), "BTC", archive, NOW_MS)
+
+    assert res == {"bars": 5000, "skipped_short": 0}
+    payload = read_payload(path)
+    assert len(payload["rows"]) == 5000
+    assert payload["rows"][0][0] == NOW_MS - 5000 * HOUR_MS, "file still holds seed data"
+
+
+def test_1h_small_shrink_within_tolerance_overwrites(tmp_path):
+    archive = tmp_path / "candle_archive"
+    path = seed_1h(archive, "BTC", 5000)
+
+    res = refresh_1h_asset(fetch_1h_bars(4600), "BTC", archive, NOW_MS)  # 92% >= 90%
+
+    assert res == {"bars": 4600, "skipped_short": 0}
+    assert len(read_payload(path)["rows"]) == 4600
+
+
+def test_1h_first_run_writes_unconditionally(tmp_path):
+    archive = tmp_path / "candle_archive"
+
+    res = refresh_1h_asset(fetch_1h_bars(200), "BTC", archive, NOW_MS)
+
+    assert res == {"bars": 200, "skipped_short": 0}
+    assert len(read_payload(archive / "1h" / "BTC.json.gz")["rows"]) == 200
 
 
 # ---------------------------------------------------------------------------
