@@ -83,3 +83,49 @@ keeping the FIRST event of each cluster.
   halves (2025-08-01..2025-11-30 / 2025-12-01..2026-03-31) at that same horizon.
   FAIL = anything else. No post-hoc sign-flipping, no parameter re-tuning on train.
   Cost stays 0.0015 round-trip.
+
+---
+
+## Amendment 2 — 2026-07-28
+
+Made while the holdout is still sealed. Relaxes no holdout rule.
+
+### 2a. Registration — Experiment 5: extreme_dip_5m (multiplicity budget: 5 of N)
+Registered BEFORE the experiment was run.
+
+Motivation, stated up front for the record: across experiments 1–4 every long-side momentum/continuation
+trigger underperformed a matched random entry, while the one mean-reversion trigger (legacy_dipbuy,
+experiment 1) was the only signal whose RAW diff was positive with CI excluding zero at every horizon —
+it failed solely because the edge was smaller than the 0.15% round-trip cost. Experiment 5 tests the
+mean-reversion side deliberately and at a far more extreme threshold. This is a NEW hypothesis in the
+same direction as a partially-positive prior result; it is NOT an inversion of any failed hypothesis,
+which the prohibition on post-hoc sign-flipping would forbid.
+
+Timeframe: 5m native. Signal module backtest/signals/extreme_dip_5m.py.
+PARAMS = {ret_window_hours: 1, z_threshold: -3.0, vol_window_days: 30, min_history_days: 10}.
+At each closed 5m bar t:
+  r1h[t] = log(close[t] / close_at_or_before[t - 1h])
+  z[t]   = (r1h[t] - rolling_mean(r1h, 30d)) / rolling_std(r1h, 30d)   (time-based windows; NA if < 10d history)
+  True iff z[t] <= -3.0 AND coin in-universe at t.
+No other conditions.
+
+Measurement: entry at the open of the next 5m bar; horizons 15m/1h/6h; baseline K=20 matched random
+in-universe 5m bars of the same coin within ±3 days, no event-keyed exclusion per amendment 1a;
+per-coin de-overlap keeping the FIRST event per 6h window (matching the max horizon).
+
+Costs are reported at TWO scenarios per horizon:
+  c1 = 0.0009 round-trip — measured Hyperliquid taker fee 0.045%/leg; a fee-only floor.
+  c2 = 0.0015 round-trip — conservative, including a spread/slippage allowance. c2 is the PASS threshold.
+
+  POWER GATE: post-dedup n_events >= 300 on full train, else UNDERPOWERED (one re-registration allowed
+  with z relaxed to -2.5, nothing else changed).
+  PASS = at 1h OR 6h: raw diff > 0 with CI95 excluding 0, AND net at c2 (0.15%) > 0, AND same-sign raw
+  diff in both halves at that horizon.
+  WEAK-PASS = same but net positive only at c1 (fee-only): logged as "edge exists but execution-cost-bound;
+  viable only with maker-side execution", NOT eligible for holdout until an execution-cost analysis
+  justifies c < 0.15%.
+  FAIL = anything else. No re-tuning after results.
+
+An MFE/MAE profile of the events (max favorable / adverse excursion within 6h of entry, percentiles
+25/50/75/90) is also produced. It is DESCRIPTIVE ONLY and may inform exit design only if the signal
+passes; it must not be used to select entries or to adjust this experiment's thresholds.

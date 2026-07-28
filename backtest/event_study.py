@@ -256,12 +256,39 @@ def dedup_first_of_cluster(event_times: np.ndarray, dedup_ms: int) -> np.ndarray
     return keep
 
 
+def excursion_arrays(times: np.ndarray, highs: np.ndarray, lows: np.ndarray,
+                     entry_idx: np.ndarray, entry_px: np.ndarray,
+                     entry_t: np.ndarray, window_ms: int, bar_ms: int):
+    """MFE/MAE within `window_ms` of entry, as log-returns from the entry open.
+
+    The window spans the entry bar through the last bar CLOSING at or before
+    entry + window_ms — the same right edge the forward-return lookup uses, so
+    excursions and horizon returns describe the same interval. Descriptive
+    output only: it never feeds event selection or statistics.
+    """
+    m = len(entry_idx)
+    mfe = np.full(m, np.nan)
+    mae = np.full(m, np.nan)
+    if m == 0:
+        return mfe, mae
+    close_times = times + bar_ms
+    end = np.searchsorted(close_times, entry_t + window_ms, side="right") - 1
+    for i in range(m):
+        a, b = entry_idx[i], end[i]
+        if b < a or not entry_px[i] > 0:
+            continue
+        mfe[i] = np.log(highs[a:b + 1].max() / entry_px[i])
+        mae[i] = np.log(lows[a:b + 1].min() / entry_px[i])
+    return mfe, mae
+
+
 def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
                  period_end_exclusive: pd.Timestamp | None, min_vol: float,
                  k_baseline: int, seed: int, max_entry_gap_ms: int,
                  excl_ms: int = 0, tf: str = "5m", dedup_ms: int = 0,
                  baseline_window_ms: int = BASELINE_WINDOW_MS,
-                 horizon_order: list[str] | None = None):
+                 horizon_order: list[str] | None = None,
+                 mfe_mae_window_ms: int = 0):
     """Full event-study pass for one coin. Returns a dict of light arrays
     (events + matched baseline returns) or None; frames are freed on return
     so peak memory stays one coin's worth.
@@ -361,6 +388,14 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     base_split = {h: [b_rets[h][offsets[i]:offsets[i + 1]]
                       for i in range(len(event_idx))] for h in horizon_order}
 
+    if mfe_mae_window_ms > 0:
+        mfe, mae = excursion_arrays(
+            times, native["high"].to_numpy(dtype=float),
+            native["low"].to_numpy(dtype=float), event_idx + 1,
+            ev_entry_px[sel], ev_entry_t[sel], mfe_mae_window_ms, bar_ms)
+    else:
+        mfe = mae = np.full(len(event_idx), np.nan)
+
     return {
         "coin": coin,
         "n_sig_raw": n_sig_raw,
@@ -372,6 +407,8 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
             "time_ms": times[event_idx],
             "entry_time_ms": ev_entry_t[sel],
             "entry_px": ev_entry_px[sel],
+            "mfe": mfe,
+            "mae": mae,
             "ret": {h: ev_rets[h][sel] for h in horizon_order},
             "base": base_split,
             "n_base": np.array(pick_counts, dtype=np.int64),
@@ -401,7 +438,7 @@ def bootstrap_ci_mean(d: np.ndarray, iters: int, seed_key: list[int],
 
 def horizon_stats(ev: np.ndarray, base_means: np.ndarray,
                   base_pooled: np.ndarray, *, cost: float, iters: int,
-                  seed: int, h_ord: int) -> dict:
+                  seed: int, h_ord: int, extra_costs: list[float] | None = None) -> dict:
     valid_ev = ~np.isnan(ev)
     paired = valid_ev & ~np.isnan(base_means)
     d = ev[paired] - base_means[paired]
@@ -427,6 +464,10 @@ def horizon_stats(ev: np.ndarray, base_means: np.ndarray,
         "ci95_diff": list(ci),
         "net_of_cost_mean_event": mean_ev - cost,
         "net_of_cost_mean_diff": net_diff,
+        # Additional cost scenarios (e.g. a fee-only floor vs a spread-inclusive
+        # figure). Keyed by the cost as a string so results.json stays readable.
+        "net_diff_by_cost": {f"{c:.4f}": mean_diff - c
+                             for c in ([cost] + list(extra_costs or []))},
         "suspicious_positive": bool(net_diff > 0.0015
                                     and not np.isnan(ci[0]) and ci[0] > 0),
     }
@@ -461,7 +502,7 @@ def fmt_pct(x: float) -> str:
         else f"{x * 100:+8.4f}%"
 
 
-def build_summary(meta, diag, horizons, concentration) -> str:
+def build_summary(meta, diag, horizons, concentration, excursions=None) -> str:
     a = meta["args"]
     L = []
     L.append(f"EVENT STUDY — {meta['signal']}  [{meta['timeframe']}-native]")
@@ -509,9 +550,35 @@ def build_summary(meta, diag, horizons, concentration) -> str:
                  f"{fmt_pct(s['median_baseline']):>10}{fmt_pct(s['mean_diff_paired']):>10}"
                  f"{ci_s:>22}{fmt_pct(s['net_of_cost_mean_diff']):>10}"
                  f"{fmt_pct(s['net_of_cost_mean_event']):>10}")
+    extra = [c for c in (a["extra_cost"] or [])]
+    if extra:
+        L.append("")
+        costs = [a["round_trip_cost"]] + extra
+        hdr2 = f"{'horizon':<8}" + "".join(f"{'net@' + f'{c:.4f}':>12}" for c in costs)
+        L.append(hdr2)
+        L.append("-" * len(hdr2))
+        for h in meta["horizons"]:
+            by = horizons[h]["net_diff_by_cost"]
+            L.append(f"{h:<8}" + "".join(
+                f"{fmt_pct(by[f'{c:.4f}']):>12}" for c in costs))
     L.append("")
     L.append("returns are log-returns from entry open; diff = paired mean(event - "
              "mean of that event's baseline draws); net = minus round-trip cost.")
+    if excursions:
+        L.append("")
+        L.append(f"MFE/MAE profile within {excursions['window_hours']}h of entry "
+                 "(log-returns from entry open; DESCRIPTIVE ONLY):")
+        hdr3 = (f"{'':<8}{'n':>7}{'mean':>10}{'p25':>10}{'p50':>10}"
+                f"{'p75':>10}{'p90':>10}")
+        L.append(hdr3)
+        L.append("-" * len(hdr3))
+        for name in ("mfe", "mae"):
+            s = excursions[name]
+            if not s:
+                continue
+            L.append(f"{name.upper():<8}{s['n']:>7}{fmt_pct(s['mean']):>10}"
+                     f"{fmt_pct(s['p25']):>10}{fmt_pct(s['p50']):>10}"
+                     f"{fmt_pct(s['p75']):>10}{fmt_pct(s['p90']):>10}")
     flags = [h for h in meta["horizons"] if horizons[h]["suspicious_positive"]]
     if flags:
         L.append("")
@@ -540,6 +607,13 @@ def main(argv=None):
                     help="per-coin de-overlap: after an accepted event, "
                          "suppress further events on that coin for N hours, "
                          "keeping the FIRST of each cluster. Default 0 (off)")
+    ap.add_argument("--extra-cost", type=float, nargs="*", default=None,
+                    help="additional round-trip cost scenarios to report "
+                         "alongside --round-trip-cost (e.g. a fee-only floor)")
+    ap.add_argument("--mfe-mae", action="store_true",
+                    help="also report the MFE/MAE excursion profile of events "
+                         "within --mfe-mae-hours of entry (descriptive only)")
+    ap.add_argument("--mfe-mae-hours", type=float, default=6.0)
     ap.add_argument("--baseline-window-days", type=float, default=None,
                     help="matched-baseline half-window in days (default: per "
                          "timeframe, 5m=3, 4h=7 — 4h bars are sparser)")
@@ -607,6 +681,7 @@ def main(argv=None):
     excl_ms = int(args.baseline_exclusion_hours * 3_600_000)
     dedup_ms = int(args.dedup_hours * 3_600_000)
     baseline_window_ms = int(baseline_window_days * 86_400_000)
+    mfe_mae_window_ms = int(args.mfe_mae_hours * 3_600_000) if args.mfe_mae else 0
     if excl_ms > 0:
         print("WARNING: --baseline-exclusion-hours > 0 biases the baseline "
               "(fabricates edge for up-move signals). Diagnostic use only.",
@@ -616,6 +691,8 @@ def main(argv=None):
     ev_times: list[int] = []
     ev_entry_t: list[int] = []
     ev_entry_px: list[float] = []
+    ev_mfe: list[float] = []
+    ev_mae: list[float] = []
     ev_ret = {h: [] for h in horizon_order}
     ev_nbase: list[int] = []
     base_mean = {h: [] for h in horizon_order}
@@ -632,7 +709,7 @@ def main(argv=None):
             min_vol=args.min_24h_vol, k_baseline=args.k_baseline,
             seed=args.seed, max_entry_gap_ms=max_gap_ms, excl_ms=excl_ms,
             tf=tf, dedup_ms=dedup_ms, baseline_window_ms=baseline_window_ms,
-            horizon_order=horizon_order)
+            horizon_order=horizon_order, mfe_mae_window_ms=mfe_mae_window_ms)
         if res is None:
             continue
         diag["n_coins_processed"] += 1
@@ -651,6 +728,8 @@ def main(argv=None):
         ev_times.extend(ev["time_ms"].tolist())
         ev_entry_t.extend(ev["entry_time_ms"].tolist())
         ev_entry_px.extend(ev["entry_px"].tolist())
+        ev_mfe.extend(ev["mfe"].tolist())
+        ev_mae.extend(ev["mae"].tolist())
         ev_nbase.extend(ev["n_base"].tolist())
         diag["n_events_no_baseline"] += int((ev["n_base"] == 0).sum())
         for h in horizon_order:
@@ -676,7 +755,21 @@ def main(argv=None):
             np.asarray(ev_ret[h], dtype=float),
             np.asarray(base_mean[h], dtype=float), pooled,
             cost=args.round_trip_cost, iters=args.bootstrap_iters,
-            seed=args.seed, h_ord=h_ord)
+            seed=args.seed, h_ord=h_ord, extra_costs=args.extra_cost)
+
+    excursions = None
+    if mfe_mae_window_ms > 0:
+        def _pctiles(a):
+            a = np.asarray(a, dtype=float)
+            a = a[~np.isnan(a)]
+            if not len(a):
+                return None
+            p = np.percentile(a, [25, 50, 75, 90])
+            return {"n": int(len(a)), "mean": float(a.mean()),
+                    "p25": float(p[0]), "p50": float(p[1]),
+                    "p75": float(p[2]), "p90": float(p[3])}
+        excursions = {"window_hours": args.mfe_mae_hours,
+                      "mfe": _pctiles(ev_mfe), "mae": _pctiles(ev_mae)}
 
     counts = pd.Series(ev_coins).value_counts() if ev_coins else pd.Series(dtype=int)
     top5 = counts.head(5)
@@ -703,7 +796,7 @@ def main(argv=None):
         "baseline_window_days": baseline_window_days,
         "engine": "backtest.event_study",
     }
-    summary = build_summary(meta, diag, horizons, concentration)
+    summary = build_summary(meta, diag, horizons, concentration, excursions)
 
     # Full-period runs keep the plain {run_timestamp} dir; sub-period runs are
     # tagged so the six-run grid stays readable on disk.
@@ -711,7 +804,7 @@ def main(argv=None):
         f"{run_ts}_{args.sub_period}" if args.sub_period else run_ts)
     outdir.mkdir(parents=True, exist_ok=True)
     results = {"meta": meta, "diag": diag, "horizons": horizons,
-               "concentration": concentration,
+               "concentration": concentration, "excursions": excursions,
                "per_coin_event_counts": {c: int(n) for c, n in counts.items()}}
     (outdir / "results.json").write_text(
         json.dumps(jsonable(results), indent=2), encoding="utf-8")

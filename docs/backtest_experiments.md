@@ -263,6 +263,108 @@ scored — see the 4h null control above, which reads zero.
 
 ---
 
+## Experiment 5 — `extreme_dip_5m` (multiplicity budget: 5 of N)
+
+**Registered before running** — `docs/backtest_preregistration.md` amendment 2a
+and verbatim in `backtest/signals/extreme_dip_5m.py`:
+
+> POWER GATE: post-dedup n_events >= 300 on full train, else UNDERPOWERED (one
+> re-registration allowed with z relaxed to -2.5, nothing else changed).
+> PASS = at 1h OR 6h: raw diff > 0 with CI95 excluding 0, AND net at c2 (0.15%)
+> > 0, AND same-sign raw diff in both halves at that horizon.
+> WEAK-PASS = same but net positive only at c1 (fee-only): logged as "edge
+> exists but execution-cost-bound; viable only with maker-side execution", NOT
+> eligible for holdout until an execution-cost analysis justifies c < 0.15%.
+> FAIL = anything else. No re-tuning after results.
+
+Why this direction: across experiments 1–4 every long-side momentum trigger
+underperformed a matched random entry, while the one mean-reversion trigger
+(`legacy_dipbuy`) was the only signal with a positive raw diff and CI excluding
+zero at every horizon — it failed only because the edge was smaller than costs.
+This is a new hypothesis in the same direction as that partially-positive
+result, **not** an inversion of a failed one.
+
+Signal (5m native, closed bars): `r1h[t] = log(close[t] / close_at_or_before[t−1h])`;
+`z[t] = (r1h[t] − rolling_mean(r1h, 30d)) / rolling_std(r1h, 30d)`; fires when
+`z[t] <= −3.0` and the coin is in-universe. PARAMS `{ret_window_hours: 1,
+z_threshold: −3.0, vol_window_days: 30, min_history_days: 10}`. Entry at the
+next 5m bar's open; horizons 15m/1h/6h; baseline K=20, ±3d, no event-keyed
+exclusion; de-overlap keeps the FIRST event per coin per 6h.
+
+Costs: **c1 = 0.0009** (measured Hyperliquid taker fee 0.045%/leg, fee-only
+floor) and **c2 = 0.0015** (conservative, incl. spread allowance; the PASS
+threshold).
+
+Reproduce: `python -m backtest.event_study --signal extreme_dip_5m --dedup-hours 6 --extra-cost 0.0009 --mfe-mae [--sub-period half1|half2]`
+
+**Engine controls re-run first** (amendment 1b — this experiment added
+`--extra-cost` and `--mfe-mae`, which touch shared code). Both nulls reproduce
+their previous numbers *exactly*: `null_random` 34,186 events with diffs
+−0.0036/−0.0064/+0.0062% and identical CIs; `null_random_4h` −0.0361/−0.0692/
+−0.0121% with identical CIs. The additions are behaviour-neutral, so
+experiments 1–4 stand and these results are trustworthy.
+
+**Event counts.** Full train: fired 78,549 → 51,477 in-universe → 51,475
+executable → **8,204 post-dedup** (43,271 de-overlapped), 33.76/day, 197 coins,
+top-5 concentration 6.4%.
+
+**POWER GATE: passed** (8,204 ≥ 300). This is a genuine FAIL, not UNDERPOWERED
+— the one permitted re-registration at z = −2.5 is therefore **not** available.
+
+| period | horizon | raw diff | CI95 | net @ c1 (0.09%) | net @ c2 (0.15%) |
+|---|---|---|---|---|---|
+| full train | 15m | −0.5856% | [−0.7702, −0.4140] | −0.6756% | −0.7356% |
+| full train | 1h | −0.1240% | [−0.2261, −0.0238] | −0.2140% | −0.2740% |
+| full train | 6h | −0.3720% | [−0.5338, −0.2159] | −0.4620% | −0.5220% |
+| half1 | 1h | −0.2543% | [−0.4518, −0.0549] | −0.3443% | −0.4043% |
+| half1 | 6h | −0.6592% | [−0.9597, −0.3700] | −0.7492% | −0.8092% |
+| half2 | 1h | +0.0065% | [−0.0642, +0.0731] | −0.0835% | −0.1435% |
+| half2 | 6h | −0.0914% | [−0.2208, +0.0299] | −0.1814% | −0.2414% |
+
+**Verdict: FAIL.** The PASS gate needs raw diff > 0 with CI excluding zero at
+1h or 6h; the full-train raw diff is *negative* at both, with CIs excluding
+zero on the negative side. WEAK-PASS requires the same raw-diff condition and
+so is unavailable too. Half2's 1h is nominally positive (+0.0065%) but its CI
+straddles zero and half1 is firmly negative, so the both-halves condition fails
+independently. Costs never became the binding constraint — the signal does not
+clear zero before costs.
+
+**Mean vs median divergence — an observation, not a finding.** The mean diff is
+negative everywhere while the *median* diff is slightly positive in most cells:
+
+| period | 15m mean / median | 1h mean / median | 6h mean / median |
+|---|---|---|---|
+| full train | −0.5856% / **+0.0504%** | −0.1240% / **+0.0660%** | −0.3720% / **+0.0019%** |
+| half1 | −1.0750% / +0.1133% | −0.2543% / +0.1202% | −0.6592% / −0.0494% |
+| half2 | −0.1335% / −0.0191% | +0.0065% / +0.0473% | −0.0914% / +0.0875% |
+
+That is the classic falling-knife signature: after a 3-sigma hourly collapse the
+typical outcome is a small bounce, but a fat left tail of continued collapses
+destroys the average. **The registered primary metric is the mean, so the
+verdict is FAIL.** Re-scoring this experiment on the median after seeing the
+results would be post-hoc metric-switching — the same class of error as
+sign-flipping — and is not permitted. A median-based or tail-capped variant
+(e.g. mean return *with a hard stop*, which changes the payoff being measured)
+would be a NEW hypothesis requiring its own registration and budget slot.
+
+**MFE/MAE profile** (descriptive only; per the registration it may inform exit
+design only if the signal passes — it did not). Log-returns from entry open,
+within 6h, n = 8,204:
+
+| | mean | p25 | p50 | p75 | p90 |
+|---|---|---|---|---|---|
+| MFE | +3.1950% | +0.8327% | +1.9721% | +3.8315% | +6.5053% |
+| MAE | −5.4851% | −4.6526% | −2.2821% | −0.9696% | −0.2763% |
+
+Read the MAE row as a loss distribution: a quarter of events drew down 4.65% or
+worse, the median drew down 2.28%, and the mean of −5.49% sits far below the
+median — the same fat tail. Median adverse excursion (−2.28%) exceeds median
+favourable excursion (+1.97%), so even the typical event is unfavourably
+skewed before any tail effect. This corroborates the mean/median split above
+rather than offering a rescue.
+
+---
+
 ## Combined verdict table
 
 Signs are of the **net-of-cost diff**; where the raw diff sign differs across
@@ -277,6 +379,7 @@ Experiments 1–3 are 5m-native (horizons 15m/1h/6h); experiment 4 is 4h-native
 | `breakout_24h` (exp 2) | −0.1240% (1h) | −0.3545% (6h) | − | − | 142.74 | **FAIL** |
 | `rel_strength_btc` (exp 3) | −0.2034% (1h) | −0.4646% (6h) | − | − | 1547.70 | **FAIL** |
 | `trend_pullback_4h` (exp 4) | −1.9404% (48h) | −2.4813% (72h) | − | − | 8.10 | **FAIL** |
+| `extreme_dip_5m` (exp 5) | −0.2740% (1h) | −0.5220% (6h) | − | − (1h +0.007%, CI∋0) | 33.76 | **FAIL** |
 
 Criterion detail:
 
@@ -285,6 +388,7 @@ Criterion detail:
 | `breakout_24h` | ✗ | ✗ (raw 1h: +0.067% vs −0.032%) | ✓ 142.7/day |
 | `rel_strength_btc` | ✗ | ✓ (consistently negative) | ✓ 1547.7/day |
 | `trend_pullback_4h` | ✗ (−1.94% / −2.48%) | ✓ (consistently negative) | ✓ 1,969 ≥ 300 post-dedup |
+| `extreme_dip_5m` | ✗ (raw diff negative before costs) | ✗ (half1 −0.25%, half2 +0.007% CI∋0 @1h) | ✓ 8,204 ≥ 300 post-dedup |
 
 No candidate is declared. The holdout stays sealed.
 
@@ -299,17 +403,26 @@ No candidate is declared. The holdout stays sealed.
 | 2 | `breakout_24h` | FAIL |
 | 3 | `rel_strength_btc` | FAIL |
 | 4 | `trend_pullback_4h` | FAIL (power gate passed: 1,969 ≥ 300) |
+| 5 | `extreme_dip_5m` | FAIL (power gate passed: 8,204 ≥ 300) |
 
-Four ideas tested on train, zero survivors, holdout untouched. Per the
+Five ideas tested on train, zero survivors, holdout untouched. Per the
 pre-registration's multiplicity rule, any future PASS must clear either a
 Bonferroni-adjusted threshold reflecting the running count of tested variants,
-or the cross-sub-period consistency requirement used here — and with four
-hypotheses now spent, a Bonferroni-adjusted alpha would be alpha/4 or tighter.
+or the cross-sub-period consistency requirement used here — and with five
+hypotheses now spent, a Bonferroni-adjusted alpha would be alpha/5 or tighter.
 
 A pattern worth naming, though it is an observation and not a registered
-finding: every long-side entry trigger tested so far — dip-buy, breakout,
-relative strength, trend pullback — underperforms a matched random entry in
-the same coin and window, and the underperformance grows with horizon. That is
-consistent with a train period that was a broad alt drawdown. It is NOT a
-licence to invert any of these signals; each inversion is a new hypothesis
+finding: every entry trigger tested so far — dip-buy, breakout, relative
+strength, trend pullback, and now a 3-sigma extreme dip — underperforms a
+matched random entry in the same coin and window on the mean, and the
+underperformance generally grows with horizon. Both directions have now been
+tested: momentum/continuation (exps 2–4) and mean reversion (exps 1, 5). It is
+NOT a licence to invert any of them; each inversion is a new hypothesis
 requiring its own registration.
+
+What experiment 5 adds to that picture is *why* the mean is negative in at
+least one case: not a uniformly bad entry, but a mildly positive median paired
+with a fat left tail (median MAE −2.28% against median MFE +1.97%, mean MAE
+−5.49%). Any future hypothesis in this space should probably be framed around
+a bounded-loss payoff rather than raw forward return — but framing it is a
+registration, not a re-score of this experiment.
