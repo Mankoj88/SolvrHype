@@ -1,0 +1,546 @@
+"""Generic event-study engine for entry-signal research.
+
+Measures whether a candidate entry signal predicts forward returns by
+comparing signal events against a matched random-entry baseline (same coin,
++/-3 days), on point-in-time universe membership.
+
+Data: backtest/data_local/agg/{5m,1h,4h}/{coin}.parquet — closed OHLCV bars,
+`timestamp` = bar OPEN time (UTC). Gaps are possible for thin coins, so every
+window/horizon here is TIME-based, never row-based.
+
+Conventions (leak-proof by construction):
+  * A signal True at bar t is known at t's CLOSE (t+5m). Entry is at the OPEN
+    of the first bar strictly after t; if that bar opens more than
+    --max-entry-gap-min after t's close the event is dropped (not executable).
+  * Forward returns: log(close_at_horizon / entry_open), horizon measured from
+    the entry open. If the exact bar is missing, use the last bar CLOSING
+    at-or-before the horizon; if that close is more than half the horizon
+    away -> NA.
+  * Universe: rolling 24h quote-volume (time-based sum of volume_quote) at the
+    signal bar must be >= --min-24h-vol. Point-in-time: membership at t uses
+    only trailing data — no survivorship, no future volume.
+  * Higher-TF context for signals: join_higher_tf_asof() aligns the last 1h/4h
+    bar CLOSED strictly before each 5m bar close (no partial-bar leakage).
+  * Baseline: for each event, K random in-universe bars of the SAME coin
+    within +/-3 days, excluding +/-6h around ANY event of the signal on that
+    coin — controls for coin identity and period drift.
+  * PERIOD GUARD: default runs read ONLY the pre-registered TRAIN window
+    (docs/backtest_preregistration.md). Anything later requires --holdout AND
+    --i-understand-single-use together.
+
+Run:  python -m backtest.event_study --signal legacy_dipbuy
+Deterministic: all randomness derives from --seed (baseline draws are keyed
+per (seed, coin, event) so results do not depend on coin processing order).
+No bot imports — config/strategy/execution are never imported here.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import subprocess
+import sys
+import zlib
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DATA_ROOT = Path(__file__).resolve().parent / "data_local" / "agg"
+OUTPUT_ROOT = Path(__file__).resolve().parent / "output"
+
+BAR_MS = 300_000
+TF_MS = {"5m": 300_000, "1h": 3_600_000, "4h": 14_400_000}
+HORIZON_ORDER = ["15m", "1h", "6h"]
+HORIZONS_MS = {"15m": 900_000, "1h": 3_600_000, "6h": 21_600_000}
+
+BASELINE_WINDOW_MS = 3 * 86_400_000        # +/-3 days around each event
+EVENT_EXCLUSION_MS = 6 * 3_600_000         # +/-6h around any real event
+
+# Pre-registered split (docs/backtest_preregistration.md — LOCKED, immutable).
+TRAIN_START = pd.Timestamp("2025-08-01 00:00:00", tz="UTC")
+HOLDOUT_START = pd.Timestamp("2026-04-01 00:00:00", tz="UTC")
+
+HOLDOUT_WARNING = """
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!  HOLDOUT RUN — SINGLE-USE DATA IS BEING CONSUMED                       !!
+!!  Per docs/backtest_preregistration.md the holdout period may be        !!
+!!  evaluated ONCE per declared final candidate. A candidate that fails   !!
+!!  holdout is dead permanently. No adjust-and-retry.                     !!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+"""
+
+
+# --------------------------------------------------------------------- data
+
+def index_ms(idx: pd.DatetimeIndex) -> np.ndarray:
+    """Epoch-ms int64 view of a (tz-aware) DatetimeIndex, resolution-safe."""
+    return idx.as_unit("ms").asi8
+
+
+def load_tf(coin: str, tf: str, end_exclusive: pd.Timestamp | None):
+    """One coin/timeframe parquet as a time-indexed frame, sorted, de-duped,
+    truncated so no bar OPENS at/after `end_exclusive` (a bar opening before
+    the boundary closes at most one tf-width later and contains only trades
+    before its close — with the boundary on the tf lattice that is entirely
+    pre-boundary data)."""
+    path = DATA_ROOT / tf / f"{coin}.parquet"
+    if not path.exists():
+        return None
+    df = pd.read_parquet(path).set_index("timestamp").sort_index()
+    if df.index.has_duplicates:
+        df = df[~df.index.duplicated(keep="last")]
+    if end_exclusive is not None:
+        df = df[df.index < end_exclusive]
+    return df if len(df) else None
+
+
+def join_higher_tf_asof(df_5m: pd.DataFrame, df_htf: pd.DataFrame | None,
+                        tf: str) -> pd.DataFrame:
+    """Align higher-TF bars to the 5m index without partial-bar leakage.
+
+    For each 5m bar t, selects the last `tf` bar whose CLOSE is strictly
+    before t's close. Returns a frame on df_5m.index with df_htf's columns
+    suffixed `_{tf}`; rows with no prior closed bar are NaN. Signals needing
+    1h/4h context MUST use this (or equivalent) — never .reindex/.ffill on
+    open times, which leaks the still-forming bar.
+    """
+    cols = [f"{c}_{tf}" for c in (df_htf.columns if df_htf is not None else [])]
+    if df_htf is None or not len(df_htf):
+        return pd.DataFrame(index=df_5m.index, columns=cols, dtype=float)
+    t5_close = index_ms(df_5m.index) + TF_MS["5m"]
+    th_close = index_ms(df_htf.index) + TF_MS[tf]
+    pos = np.searchsorted(th_close, t5_close, side="left") - 1
+    safe = np.clip(pos, 0, len(df_htf) - 1)
+    out = df_htf.iloc[safe].to_numpy(dtype=float)
+    out[pos < 0] = np.nan
+    return pd.DataFrame(out, index=df_5m.index, columns=cols)
+
+
+# ----------------------------------------------------------------- returns
+
+def forward_return_arrays(times: np.ndarray, opens: np.ndarray,
+                          closes: np.ndarray, sig_idx: np.ndarray,
+                          max_entry_gap_ms: int):
+    """Entry mapping + forward returns for signal bars `sig_idx`.
+
+    Entry = open of the first bar strictly after the signal bar, required to
+    open within `max_entry_gap_ms` of the signal bar's close. Returns
+    (rets: {horizon: float array (NaN=invalid)}, entry_ok, entry_t, entry_px),
+    all aligned to sig_idx.
+    """
+    n = len(times)
+    m = len(sig_idx)
+    entry_ok = np.zeros(m, dtype=bool)
+    entry_t = np.zeros(m, dtype=np.int64)
+    entry_px = np.full(m, np.nan)
+    rets = {h: np.full(m, np.nan) for h in HORIZON_ORDER}
+    if m == 0:
+        return rets, entry_ok, entry_t, entry_px
+
+    ei = sig_idx + 1
+    has_next = ei < n
+    ei_safe = np.clip(ei, 0, n - 1)
+    sig_close = times[sig_idx] + BAR_MS
+    entry_ok = has_next & (times[ei_safe] - sig_close <= max_entry_gap_ms)
+    entry_t = times[ei_safe]
+    entry_px = opens[ei_safe].astype(float)
+    entry_ok &= entry_px > 0
+
+    close_times = times + BAR_MS
+    for h in HORIZON_ORDER:
+        h_ms = HORIZONS_MS[h]
+        target = entry_t + h_ms
+        j = np.searchsorted(close_times, target, side="right") - 1
+        jj = np.clip(j, 0, n - 1)
+        gap = target - close_times[jj]
+        valid = entry_ok & (j >= ei_safe) & (gap <= h_ms // 2)
+        r = rets[h]
+        r[valid] = np.log(closes[jj[valid]] / entry_px[valid])
+    return rets, entry_ok, entry_t, entry_px
+
+
+# ---------------------------------------------------------------- per-coin
+
+def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
+                 period_end_exclusive: pd.Timestamp | None, min_vol: float,
+                 k_baseline: int, seed: int, max_entry_gap_ms: int):
+    """Full event-study pass for one coin. Returns a dict of light arrays
+    (events + matched baseline returns) or None; frames are freed on return
+    so peak memory stays one coin's worth."""
+    df5 = load_tf(coin, "5m", period_end_exclusive)
+    if df5 is None or len(df5) < 100:
+        return None
+    df1h = load_tf(coin, "1h", period_end_exclusive)
+    df4h = load_tf(coin, "4h", period_end_exclusive)
+
+    sig = signal_mod.compute(df5, df1h, df4h)
+    sig = sig.reindex(df5.index).fillna(False).to_numpy(dtype=bool)
+
+    times = index_ms(df5.index)
+    opens = df5["open"].to_numpy(dtype=float)
+    closes = df5["close"].to_numpy(dtype=float)
+    n = len(times)
+
+    # Point-in-time universe: trailing 24h quote volume (time-based window).
+    roll24 = df5["volume_quote"].rolling("24h").sum().to_numpy(dtype=float)
+    in_univ = roll24 >= min_vol
+
+    start_ms = int(period_start.value // 10**6)
+    period = times >= start_ms  # upper bound enforced by load truncation
+
+    n_sig_raw = int((sig & period).sum())
+    cand_idx = np.flatnonzero(sig & in_univ & period)
+    n_in_univ = len(cand_idx)
+    if n_in_univ == 0:
+        return {"coin": coin, "n_sig_raw": n_sig_raw, "n_in_univ": 0,
+                "n_dropped_no_entry": 0, "events": None}
+
+    ev_rets, ev_ok, ev_entry_t, ev_entry_px = forward_return_arrays(
+        times, opens, closes, cand_idx, max_entry_gap_ms)
+    keep = ev_ok
+    event_idx = cand_idx[keep]
+    n_dropped = int(n_in_univ - len(event_idx))
+    if len(event_idx) == 0:
+        return {"coin": coin, "n_sig_raw": n_sig_raw, "n_in_univ": n_in_univ,
+                "n_dropped_no_entry": n_dropped, "events": None}
+
+    # Baseline pool: in-universe, in-period, executable entry, and not within
+    # +/-6h of ANY bar where the signal fired on this coin (fired at all, even
+    # sub-universe — the widest exclusion, safest against contamination).
+    has_entry = np.zeros(n, dtype=bool)
+    if n > 1:
+        has_entry[:-1] = ((times[1:] - (times[:-1] + BAR_MS))
+                          <= max_entry_gap_ms) & (opens[1:] > 0)
+    all_sig_times = times[sig]
+    near_event = np.zeros(n, dtype=bool)
+    if len(all_sig_times):
+        pos = np.searchsorted(all_sig_times, times)
+        left_ok = pos > 0
+        near_event[left_ok] |= (times[left_ok]
+                                - all_sig_times[pos[left_ok] - 1]) <= EVENT_EXCLUSION_MS
+        right_ok = pos < len(all_sig_times)
+        near_event[right_ok] |= (all_sig_times[np.clip(pos, 0, len(all_sig_times) - 1)][right_ok]
+                                 - times[right_ok]) <= EVENT_EXCLUSION_MS
+    pool_all = np.flatnonzero(in_univ & period & has_entry & ~near_event)
+    pool_times = times[pool_all]
+
+    coin_key = zlib.crc32(coin.encode("utf-8"))
+    picks, pick_counts = [], []
+    for m_i, e_i in enumerate(event_idx):
+        lo = np.searchsorted(pool_times, times[e_i] - BASELINE_WINDOW_MS, side="left")
+        hi = np.searchsorted(pool_times, times[e_i] + BASELINE_WINDOW_MS, side="right")
+        pool = pool_all[lo:hi]
+        take = min(k_baseline, len(pool))
+        if take:
+            rng = np.random.default_rng([seed, coin_key, m_i])
+            picks.append(rng.choice(pool, size=take, replace=False))
+        pick_counts.append(take)
+    all_picks = (np.concatenate(picks) if picks
+                 else np.array([], dtype=np.int64))
+    b_rets, _, _, _ = forward_return_arrays(
+        times, opens, closes, all_picks, max_entry_gap_ms)
+
+    offsets = np.concatenate([[0], np.cumsum(pick_counts)])
+    base_split = {h: [b_rets[h][offsets[i]:offsets[i + 1]]
+                      for i in range(len(event_idx))] for h in HORIZON_ORDER}
+
+    return {
+        "coin": coin,
+        "n_sig_raw": n_sig_raw,
+        "n_in_univ": n_in_univ,
+        "n_dropped_no_entry": n_dropped,
+        "events": {
+            "time_ms": times[event_idx],
+            "entry_time_ms": ev_entry_t[keep],
+            "entry_px": ev_entry_px[keep],
+            "ret": {h: ev_rets[h][keep] for h in HORIZON_ORDER},
+            "base": base_split,
+            "n_base": np.array(pick_counts, dtype=np.int64),
+        },
+    }
+
+
+# ------------------------------------------------------------------- stats
+
+def bootstrap_ci_mean(d: np.ndarray, iters: int, seed_key: list[int],
+                      chunk: int = 100):
+    """Percentile 95% CI for mean(d) by resampling d with replacement."""
+    nd = len(d)
+    if nd == 0:
+        return (float("nan"), float("nan"))
+    rng = np.random.default_rng(seed_key)
+    means = np.empty(iters)
+    done = 0
+    while done < iters:
+        c = min(chunk, iters - done)
+        idx = rng.integers(0, nd, size=(c, nd))
+        means[done:done + c] = d[idx].mean(axis=1)
+        done += c
+    lo, hi = np.percentile(means, [2.5, 97.5])
+    return (float(lo), float(hi))
+
+
+def horizon_stats(ev: np.ndarray, base_means: np.ndarray,
+                  base_pooled: np.ndarray, *, cost: float, iters: int,
+                  seed: int, h_ord: int) -> dict:
+    valid_ev = ~np.isnan(ev)
+    paired = valid_ev & ~np.isnan(base_means)
+    d = ev[paired] - base_means[paired]
+    pooled = base_pooled[~np.isnan(base_pooled)]
+
+    def _m(a, f):
+        return float(f(a)) if len(a) else float("nan")
+
+    mean_ev = _m(ev[valid_ev], np.mean)
+    mean_diff = _m(d, np.mean)
+    ci = bootstrap_ci_mean(d, iters, [seed, 10_000 + h_ord])
+    net_diff = mean_diff - cost
+    return {
+        "n_events": int(valid_ev.sum()),
+        "n_paired": int(paired.sum()),
+        "n_baseline_samples": int(len(pooled)),
+        "mean_event": mean_ev,
+        "median_event": _m(ev[valid_ev], np.median),
+        "mean_baseline": _m(pooled, np.mean),
+        "median_baseline": _m(pooled, np.median),
+        "mean_diff_paired": mean_diff,
+        "median_diff_paired": _m(d, np.median),
+        "ci95_diff": list(ci),
+        "net_of_cost_mean_event": mean_ev - cost,
+        "net_of_cost_mean_diff": net_diff,
+        "suspicious_positive": bool(net_diff > 0.0015
+                                    and not np.isnan(ci[0]) and ci[0] > 0),
+    }
+
+
+# -------------------------------------------------------------------- main
+
+def git_commit_hash() -> str:
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True,
+            text=True, check=True).stdout.strip()
+    except Exception:
+        return "unknown"
+
+
+def jsonable(o):
+    if isinstance(o, dict):
+        return {k: jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [jsonable(v) for v in o]
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating, float)):
+        f = float(o)
+        return None if np.isnan(f) else f
+    return o
+
+
+def fmt_pct(x: float) -> str:
+    return "     n/a" if x is None or (isinstance(x, float) and np.isnan(x)) \
+        else f"{x * 100:+8.4f}%"
+
+
+def build_summary(meta, diag, horizons, concentration) -> str:
+    L = []
+    L.append(f"EVENT STUDY — {meta['signal']}")
+    L.append(f"run {meta['run_timestamp']}  commit {meta['git_commit'][:12]}  "
+             f"period {meta['period_label']}")
+    L.append(f"universe: rolling 24h quote-vol >= ${meta['args']['min_24h_vol']:,.0f} "
+             f"(point-in-time) | entry: next-bar open, max gap "
+             f"{meta['args']['max_entry_gap_min']}m | cost {meta['args']['round_trip_cost']:.4f} round-trip")
+    L.append(f"baseline: K={meta['args']['k_baseline']} matched random in-universe bars/event, "
+             f"+/-3d same coin, excl +/-6h of any signal bar | seed {meta['args']['seed']}")
+    L.append("")
+    L.append(f"coins with events: {diag['n_coins_with_events']}/{diag['n_coins_processed']} | "
+             f"events: {diag['n_events_final']} "
+             f"(signal fired {diag['n_signal_bars_raw']}, in-universe {diag['n_in_universe']}, "
+             f"dropped no-entry {diag['n_dropped_no_entry']}) | "
+             f"events/day: {diag['events_per_day']:.2f}")
+    top = ", ".join(f"{c}({n})" for c, n in concentration["top_coins"])
+    L.append(f"concentration: top-5 coins hold {concentration['top5_share'] * 100:.1f}% "
+             f"of events: {top}")
+    L.append("")
+    hdr = (f"{'horizon':<8}{'n_ev':>6}{'mean_ev':>10}{'med_ev':>10}"
+           f"{'mean_base':>11}{'med_base':>10}{'diff':>10}"
+           f"{'CI95(diff)':>22}{'net_diff':>10}{'net_ev':>10}")
+    L.append(hdr)
+    L.append("-" * len(hdr))
+    for h in HORIZON_ORDER:
+        s = horizons[h]
+        ci = s["ci95_diff"]
+        ci_s = (f"[{fmt_pct(ci[0]).strip()},{fmt_pct(ci[1]).strip()}]"
+                if ci and ci[0] is not None else "n/a")
+        L.append(f"{h:<8}{s['n_events']:>6}{fmt_pct(s['mean_event']):>10}"
+                 f"{fmt_pct(s['median_event']):>10}{fmt_pct(s['mean_baseline']):>11}"
+                 f"{fmt_pct(s['median_baseline']):>10}{fmt_pct(s['mean_diff_paired']):>10}"
+                 f"{ci_s:>22}{fmt_pct(s['net_of_cost_mean_diff']):>10}"
+                 f"{fmt_pct(s['net_of_cost_mean_event']):>10}")
+    L.append("")
+    L.append("returns are log-returns from entry open; diff = paired mean(event - "
+             "mean of that event's baseline draws); net = minus round-trip cost.")
+    flags = [h for h in HORIZON_ORDER if horizons[h]["suspicious_positive"]]
+    if flags:
+        L.append("")
+        L.append(f"*** SANITY FLAG ({','.join(flags)}): strongly positive net-of-cost "
+                 "diff with CI excluding 0. Before believing this, audit the engine "
+                 "for look-ahead leaks (signal uses bar t data known only after "
+                 "t close; higher-TF partial-bar join; baseline pool contaminated "
+                 "or mis-matched). Strong positives are bugs until proven otherwise.")
+    return "\n".join(L)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Event-study engine for entry signals")
+    ap.add_argument("--signal", required=True,
+                    help="module name under backtest/signals/")
+    ap.add_argument("--min-24h-vol", type=float, default=500_000.0,
+                    dest="min_24h_vol")
+    ap.add_argument("--round-trip-cost", type=float, default=0.0015)
+    ap.add_argument("--k-baseline", type=int, default=20)
+    ap.add_argument("--bootstrap-iters", type=int, default=2000)
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--max-entry-gap-min", type=int, default=15)
+    ap.add_argument("--coins", nargs="*", default=None,
+                    help="optional coin subset (default: all parquets)")
+    ap.add_argument("--holdout", action="store_true",
+                    help="evaluate the HOLDOUT period (single-use!)")
+    ap.add_argument("--i-understand-single-use", action="store_true")
+    args = ap.parse_args(argv)
+
+    if args.holdout or args.i_understand_single_use:
+        if not (args.holdout and args.i_understand_single_use):
+            ap.error("--holdout and --i-understand-single-use must be given together")
+        print(HOLDOUT_WARNING, file=sys.stderr)
+        period_start, period_end_exclusive = HOLDOUT_START, None
+        period_label = f"HOLDOUT {HOLDOUT_START.date()}..end-of-data (SINGLE USE)"
+    else:
+        period_start, period_end_exclusive = TRAIN_START, HOLDOUT_START
+        period_label = (f"TRAIN {TRAIN_START.date()}..2026-03-31 "
+                        f"(pre-registered, holdout untouched)")
+
+    signal_mod = importlib.import_module(f"backtest.signals.{args.signal}")
+    signal_name = getattr(signal_mod, "SIGNAL_NAME", args.signal)
+    params = getattr(signal_mod, "PARAMS", {})
+
+    coins = (sorted(args.coins) if args.coins else
+             sorted(p.stem for p in (DATA_ROOT / "5m").glob("*.parquet")))
+    if not coins:
+        sys.exit(f"no 5m parquets found under {DATA_ROOT / '5m'}")
+
+    max_gap_ms = args.max_entry_gap_min * 60_000
+
+    ev_coins: list[str] = []
+    ev_times: list[int] = []
+    ev_entry_t: list[int] = []
+    ev_entry_px: list[float] = []
+    ev_ret = {h: [] for h in HORIZON_ORDER}
+    ev_nbase: list[int] = []
+    base_mean = {h: [] for h in HORIZON_ORDER}
+    base_pool = {h: [] for h in HORIZON_ORDER}
+    diag = {"n_coins_processed": 0, "n_signal_bars_raw": 0, "n_in_universe": 0,
+            "n_dropped_no_entry": 0, "n_events_final": 0,
+            "n_events_no_baseline": 0, "n_coins_with_events": 0}
+
+    for i, coin in enumerate(coins):
+        res = process_coin(
+            coin, signal_mod, period_start=period_start,
+            period_end_exclusive=period_end_exclusive,
+            min_vol=args.min_24h_vol, k_baseline=args.k_baseline,
+            seed=args.seed, max_entry_gap_ms=max_gap_ms)
+        if res is None:
+            continue
+        diag["n_coins_processed"] += 1
+        diag["n_signal_bars_raw"] += res["n_sig_raw"]
+        diag["n_in_universe"] += res["n_in_univ"]
+        diag["n_dropped_no_entry"] += res["n_dropped_no_entry"]
+        ev = res["events"]
+        if ev is None:
+            continue
+        m = len(ev["time_ms"])
+        diag["n_events_final"] += m
+        diag["n_coins_with_events"] += 1
+        ev_coins.extend([coin] * m)
+        ev_times.extend(ev["time_ms"].tolist())
+        ev_entry_t.extend(ev["entry_time_ms"].tolist())
+        ev_entry_px.extend(ev["entry_px"].tolist())
+        ev_nbase.extend(ev["n_base"].tolist())
+        diag["n_events_no_baseline"] += int((ev["n_base"] == 0).sum())
+        for h in HORIZON_ORDER:
+            ev_ret[h].extend(ev["ret"][h].tolist())
+            for arr in ev["base"][h]:
+                base_pool[h].append(arr)
+            base_mean[h].extend(
+                float(np.nanmean(a)) if len(a) and not np.all(np.isnan(a))
+                else float("nan") for a in ev["base"][h])
+        if m:
+            print(f"[{i + 1}/{len(coins)}] {coin}: events={m}", file=sys.stderr)
+
+    period_end_for_days = (HOLDOUT_START if period_end_exclusive is not None
+                           else pd.Timestamp.now(tz="UTC"))
+    period_days = max((period_end_for_days - period_start).total_seconds() / 86400, 1e-9)
+    diag["events_per_day"] = diag["n_events_final"] / period_days
+
+    horizons = {}
+    for h_ord, h in enumerate(HORIZON_ORDER):
+        pooled = (np.concatenate(base_pool[h]) if base_pool[h]
+                  else np.array([], dtype=float))
+        horizons[h] = horizon_stats(
+            np.asarray(ev_ret[h], dtype=float),
+            np.asarray(base_mean[h], dtype=float), pooled,
+            cost=args.round_trip_cost, iters=args.bootstrap_iters,
+            seed=args.seed, h_ord=h_ord)
+
+    counts = pd.Series(ev_coins).value_counts() if ev_coins else pd.Series(dtype=int)
+    top5 = counts.head(5)
+    concentration = {
+        "top5_share": float(top5.sum() / counts.sum()) if len(counts) else float("nan"),
+        "top_coins": [[c, int(n)] for c, n in top5.items()],
+        "n_coins_with_events": int(len(counts)),
+    }
+
+    run_ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%SZ")
+    meta = {
+        "signal": signal_name,
+        "params": params,
+        "args": {k: v for k, v in vars(args).items()},
+        "git_commit": git_commit_hash(),
+        "period_label": period_label,
+        "period_start": str(period_start),
+        "period_end_exclusive": str(period_end_exclusive),
+        "run_timestamp": run_ts,
+        "horizons": HORIZON_ORDER,
+        "engine": "backtest.event_study",
+    }
+    summary = build_summary(meta, diag, horizons, concentration)
+
+    outdir = OUTPUT_ROOT / signal_name / run_ts
+    outdir.mkdir(parents=True, exist_ok=True)
+    results = {"meta": meta, "diag": diag, "horizons": horizons,
+               "concentration": concentration,
+               "per_coin_event_counts": {c: int(n) for c, n in counts.items()}}
+    (outdir / "results.json").write_text(
+        json.dumps(jsonable(results), indent=2), encoding="utf-8")
+    (outdir / "summary.txt").write_text(summary + "\n", encoding="utf-8")
+    if ev_coins:
+        events_df = pd.DataFrame({
+            "coin": ev_coins,
+            "signal_time": pd.to_datetime(ev_times, unit="ms", utc=True),
+            "entry_time": pd.to_datetime(ev_entry_t, unit="ms", utc=True),
+            "entry_px": ev_entry_px,
+            **{f"ret_{h}": ev_ret[h] for h in HORIZON_ORDER},
+            "n_baseline": ev_nbase,
+        })
+        events_df.to_csv(outdir / "events.csv", index=False)
+
+    print(summary)
+    print(f"\noutput: {outdir}", file=sys.stderr)
+    return results
+
+
+if __name__ == "__main__":
+    main()

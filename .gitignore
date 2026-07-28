@@ -27,6 +27,9 @@ data/
 # Backtest input data (never commit market data / live DB copies)
 backtest/data_local/
 
+# Event-study run outputs (results.json/summary.txt per run)
+backtest/output/
+
 # Logs
 logs/
 *.log
