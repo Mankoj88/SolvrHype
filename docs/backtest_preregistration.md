@@ -180,3 +180,52 @@ and c2 = 0.0015 as in experiment 5.
   MECHANISM-FALSIFIED = A-minus-B CI95 excludes 0 on the NEGATIVE side, or both A and B negative vs
   baseline: logged as the liquidation-bounce mechanism failing in this market.
   FAIL = anything else. No re-tuning after results.
+
+---
+
+## Amendment 4 — 2026-07-28
+
+Made while the holdout is still sealed. Relaxes no holdout rule. No holdout data of any kind — candles
+or auxiliary — has been read, and this amendment authorises none.
+
+### 4a. Provenance of this rule — read before weighing the result
+**This rule was chosen AFTER the experiment-6 A-minus-B results were seen, and BEFORE the clustering,
+concentration and execution analyses it governs were computed.** That is a weaker epistemic position
+than experiment 6's own thresholds, which were registered before anything was run, and the difference
+must not be papered over. Recording it here is what keeps the record honest; it does not upgrade the
+rule to the status of a genuine pre-registration.
+
+Two consequences follow and are binding:
+- A CONTESTED PASS under this rule is NOT equivalent to a clean pre-registered PASS. The label carries
+  the word "contested" permanently, in every citation of it.
+- The rule was written to be able to FAIL. Its three conditions are stated in full below and are not
+  adjustable after the numbers are seen; if the outcome is FAIL, the experiment-6 6h
+  MECHANISM-FALSIFIED record stands unchanged and the matter is closed.
+
+Motivation, stated plainly: experiment 6 triggered PASS at 1h and MECHANISM-FALSIFIED at 6h under the
+same registered configuration, because experiment 6's own registration never set precedence between
+horizons. That is a defect in the experiment-6 registration. This amendment resolves it with an
+explicit, falsifiable rule rather than by choosing the more flattering label.
+
+### 4b. The resolution rule
+Experiment 6 is recorded as **CONTESTED PASS (single holdout candidate)** if and only if ALL THREE hold:
+
+  (a) A-minus-B at 1h has a CI95 excluding 0 under a BLOCK BOOTSTRAP clustered by UTC-hour across
+      coins — whole UTC-hours are resampled with replacement, so every coin's events within an hour
+      move together (2000 iterations, seed 42).
+  (b) A's own NET return versus its matched baseline at c2 = 0.0015 is > 0 with CI95 excluding 0 at 1h.
+  (c) The top-10 clustered UTC-hours contain < 40% of all A events.
+
+Otherwise experiment 6 is recorded as **FAIL**, and the 6h MECHANISM-FALSIFIED record stands.
+
+Rationale for each: (a) the iid bootstrap treats simultaneous liquidations across 200 coins as
+independent observations, which they plainly are not — a single market-wide cascade is closer to ONE
+observation than to hundreds; (b) an effect that cannot clear realistic costs is not tradeable however
+significant it is; (c) an effect carried by a handful of extreme hours is an anecdote about those
+hours, not a strategy.
+
+### 4c. What this amendment does NOT authorise
+No candidate is declared by computing this rule. Even a CONTESTED PASS only makes experiment 6
+ELIGIBLE to be nominated as the single holdout candidate; nominating it, and thereby consuming the
+single-use holdout, remains a separate and explicit human decision. The holdout must not be read,
+downloaded, or aggregated as part of evaluating this amendment.

@@ -525,6 +525,105 @@ not. Both experiments are internally correct; the sensitivity of the *mean* to
 which cluster member survives is a direct consequence of experiment 5's fat
 left tail, and is itself a caution about the stability of any of these means.
 
+### Robustness addendum — amendment 4 resolution rule: **FAIL**
+
+Reproduce: `python -m backtest.exp6_robustness` (full report:
+`backtest/output/exp6_robustness_addendum.txt`).
+
+`docs/backtest_preregistration.md` amendment 4 resolved the PASS@1h /
+FALSIFIED@6h conflict with a three-condition rule. **Amendment 4 was written
+after A−B was seen** and before these analyses were computed — recorded in the
+amendment itself, and the reason any pass under it would have been permanently
+labelled *contested*. It did not pass.
+
+| condition | result | value |
+|---|---|---|
+| (a) A−B 1h CI95 excludes 0 under **clustered** block bootstrap | **FAIL** | +0.4548%, CI [−0.6256, +1.3145] |
+| (b) A net vs baseline at c2 > 0, CI95 excluding 0 @1h | PASS | +0.5561%, CI [+0.2698, +0.8633] |
+| (c) top-10 UTC-hours hold < 40% of A events | PASS | 30.17% |
+
+**OUTCOME: FAIL. The 6h MECHANISM-FALSIFIED record stands.** No candidate is
+declared and the holdout is untouched.
+
+#### Why (a) failed — the events are not independent observations
+
+The iid bootstrap treated 2,353 A events as 2,353 observations. They sit in
+**462 distinct UTC-hours across 177 days** — an average of 5.09 events per
+active hour, so the nominal sample is ~5.1× the number of genuinely independent
+time blocks (effective n ≈ 462).
+
+The top-10 hours make the point unmistakable:
+
+| hour (UTC) | A events | coins | share | market long-liq notional |
+|---|---|---|---|---|
+| 2025-10-10 21:00 | 112 | 112 | 4.76% | $5,955,880,600 |
+| 2025-11-21 07:00 | 93 | 93 | 3.95% | $496,812,234 |
+| 2025-10-10 15:00 | 86 | 86 | 3.65% | $270,901,514 |
+| 2025-08-14 12:00 | 84 | 84 | 3.57% | $525,335,856 |
+| 2026-02-06 00:00 | 73 | 73 | 3.10% | $130,647,546 |
+| 2025-09-22 06:00 | 65 | 65 | 2.76% | $738,926,072 |
+| 2026-01-31 14:00 | 56 | 56 | 2.38% | $86,419,817 |
+| 2025-12-01 00:00 | 56 | 56 | 2.38% | $112,702,269 |
+| 2025-09-25 17:00 | 43 | 43 | 1.83% | $168,178,748 |
+| 2025-08-25 20:00 | 42 | 42 | 1.78% | $127,229,499 |
+
+**In every one of those hours the event count equals the coin count exactly.**
+Each is one market-wide cascade striking 40–112 coins simultaneously — one
+event, not 112. Once whole hours are resampled as blocks, every interval widens
+by roughly 3× and **not one of them excludes zero at any horizon or period**:
+
+| period | horizon | A−B | CI95 iid | CI95 clustered | excludes 0? |
+|---|---|---|---|---|---|
+| full train | 1h | +0.4548% | [+0.1467, +0.7677] | [−0.6256, +1.3145] | no |
+| full train | 6h | −0.7450% | [−1.3122, −0.1445] | [−4.1308, +1.5712] | no |
+| half1 | 1h | +0.4828% | [−0.0656, +1.0480] | [−1.5372, +1.7756] | no |
+| half1 | 6h | −1.5903% | [−2.6750, −0.5333] | [−7.5796, +2.6430] | no |
+| half2 | 1h | +0.3876% | [+0.1915, +0.5820] | [−0.3100, +1.2132] | no |
+| half2 | 6h | +0.1878% | [−0.1137, +0.5010] | [−0.9710, +1.5674] | no |
+
+This dissolves the original conflict rather than adjudicating it: **neither the
+1h PASS nor the 6h falsification survives cluster-robust inference.** The
+apparent contradiction was two sides of the same over-counting. Note the 6h
+interval is now enormous ([−4.13, +1.57]) — consistent with the earlier finding
+that the 6h number inverts under de-overlap changes.
+
+#### Full verdict table (registered configuration, dedup 6h)
+
+| period | h | n_A | n_B | A−B | CI95 iid | A raw diff | CI95 | A net c1 | A net c2 | B raw diff |
+|---|---|---|---|---|---|---|---|---|---|---|
+| full train | 1h | 2,352 | 7,764 | +0.4548% | [+0.1467, +0.7677] | +0.7061% | [+0.4198, +1.0133] | +0.6161% | +0.5561% | +0.2115% |
+| full train | 6h | 2,352 | 7,763 | −0.7450% | [−1.3122, −0.1445] | −0.6029% | [−1.1901, −0.0796] | −0.6929% | −0.7529% | −0.0807% |
+| half1 | 1h | 1,230 | 3,689 | +0.4828% | [−0.0656, +1.0480] | +0.9295% | [+0.3832, +1.4786] | +0.8395% | +0.7795% | +0.4146% |
+| half1 | 6h | 1,230 | 3,689 | −1.5903% | [−2.6750, −0.5333] | −1.4446% | [−2.3940, −0.4234] | −1.5346% | −1.5946% | −0.0946% |
+| half2 | 1h | 1,122 | 4,075 | +0.3876% | [+0.1915, +0.5820] | +0.4436% | [+0.2658, +0.6201] | +0.3536% | +0.2936% | +0.0352% |
+| half2 | 6h | 1,122 | 4,074 | +0.1878% | [−0.1137, +0.5010] | +0.2790% | [+0.0033, +0.5531] | +0.1890% | +0.1290% | −0.0662% |
+
+#### Execution realism (descriptive only, A events at 1h)
+
+| series | n | mean | p25 | p50 | p75 | p90 |
+|---|---|---|---|---|---|---|
+| bar range (h−l)/c, entry bar | 2,353 | +2.7067% | +0.6669% | +1.0880% | +1.9376% | +4.2620% |
+| bar range (h−l)/c, next bar | 2,352 | +2.1338% | +0.5822% | +0.9061% | +1.4742% | +3.0534% |
+| MFE within 1h | 2,353 | +3.0370% | +0.6089% | +1.3171% | +2.8123% | +5.4202% |
+| MAE within 1h | 2,353 | −4.8298% | −2.4477% | −1.1265% | −0.3291% | −0.0400% |
+
+Independent of the statistics, this is the practical objection: the median
+entry bar spans **1.09%** high-to-low and the mean spans **2.71%**, against a
+claimed A−B edge of **0.45%**. The edge is a fraction of the bar it would have
+to be filled inside, at the single most violent moment in the tape. Median
+adverse excursion within the hour (−1.13%) is also larger than the edge. Even
+had (a) passed, capturing this at market would have been optimistic.
+
+#### Note on scope
+
+This addendum touches no engine code — it reads `events.csv`/`results.json`
+from completed runs — so amendment 1b's null-control requirement is not
+triggered: baseline sampling, universe filtering and return measurement are
+unchanged. A unit bug found while writing it (pandas parses these timestamps as
+`datetime64[us]`, so `astype('int64')//10**6` silently yields seconds) crashed
+section 4 rather than corrupting it; fixed with a pinned `.dt.as_unit("ms")`.
+Cluster keys were unaffected, being used only for grouping.
+
 ---
 
 ## Combined verdict table
@@ -542,7 +641,7 @@ Experiments 1–3 are 5m-native (horizons 15m/1h/6h); experiment 4 is 4h-native
 | `rel_strength_btc` (exp 3) | −0.2034% (1h) | −0.4646% (6h) | − | − | 1547.70 | **FAIL** |
 | `trend_pullback_4h` (exp 4) | −1.9404% (48h) | −2.4813% (72h) | − | − | 8.10 | **FAIL** |
 | `extreme_dip_5m` (exp 5) | −0.2740% (1h) | −0.5220% (6h) | − | − (1h +0.007%, CI∋0) | 33.76 | **FAIL** |
-| `extreme_dip_liq` (exp 6, A−B) | **+0.3048%** (1h) | −0.8950% (6h) | + (1h) | + (1h) | n_A 2,352 | **PASS @1h / FALSIFIED @6h** |
+| `extreme_dip_liq` (exp 6, A−B) | +0.3048% (1h) | −0.8950% (6h) | + (1h) | + (1h) | n_A 2,352 | **FAIL** (amendment-4 addendum; nothing survives clustering) |
 
 Criterion detail:
 
@@ -567,9 +666,9 @@ No candidate is declared. The holdout stays sealed.
 | 3 | `rel_strength_btc` | FAIL |
 | 4 | `trend_pullback_4h` | FAIL (power gate passed: 1,969 ≥ 300) |
 | 5 | `extreme_dip_5m` | FAIL (power gate passed: 8,204 ≥ 300) |
-| 6 | `extreme_dip_liq` | PASS @1h **and** MECHANISM-FALSIFIED @6h — registration ambiguous, no overall label claimed, **no final candidate declared** |
+| 6 | `extreme_dip_liq` | **FAIL** — triggered PASS@1h and FALSIFIED@6h under iid inference; amendment-4 resolution rule FAILED condition (a), so the 6h MECHANISM-FALSIFIED record stands |
 
-Five ideas tested on train, zero survivors, holdout untouched. Per the
+Six ideas tested on train, zero survivors, holdout untouched. Per the
 pre-registration's multiplicity rule, any future PASS must clear either a
 Bonferroni-adjusted threshold reflecting the running count of tested variants,
 or the cross-sub-period consistency requirement used here — and with five
@@ -591,10 +690,18 @@ with a fat left tail (median MAE −2.28% against median MFE +1.97%, mean MAE
 a bounded-loss payoff rather than raw forward return — but framing it is a
 registration, not a re-score of this experiment.
 
-**Experiment 6 is the first crack in that pattern**, and it is a conditioning
-result rather than a new trigger: the same dips separate sharply once you know
-whether forced selling accompanied them (+0.45% at 1h between populations,
-surviving a Bonferroni correction for all six experiments). It also inverts by
-6h. Nothing here is deployable and no candidate is declared; what it changes is
-where the next registration should look — at the *exit*, which every experiment
-so far has left unregistered.
+**Experiment 6 looked like the first crack in that pattern and was not.** Under
+iid inference the same dips appeared to separate sharply by whether forced
+selling accompanied them (+0.45% at 1h, surviving Bonferroni). Under a block
+bootstrap clustered by UTC-hour, the separation disappears — as does the 6h
+falsification. The events are not 2,353 observations but ~462, because a
+liquidation cascade hits 40–112 coins in the same hour and those are one event.
+
+That is the durable methodological lesson of this program so far, and it has now
+appeared twice in different guises: **the ±6h baseline exclusion fabricated an
+edge by conditioning on the future, and iid inference fabricated one by
+conditioning on independence that market-wide events do not have.** Both were
+caught by asking what the number would look like if it were wrong, rather than
+by finding the number implausible. Any future cross-sectional signal on this
+dataset must be scored with cluster-robust inference from the start, and any
+future registration should say so before the first run.

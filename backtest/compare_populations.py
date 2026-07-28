@@ -61,6 +61,44 @@ def two_sample_bootstrap(a: np.ndarray, b: np.ndarray, iters: int, seed: int,
     return float(lo), float(hi)
 
 
+def clustered_bootstrap(a_val, a_key, b_val, b_key, iters, seed, h_ord):
+    """CI95 for mean(a) - mean(b) resampling whole CLUSTERS with replacement.
+
+    `*_key` assigns each observation to a cluster (here: its UTC hour). Clusters
+    are drawn from the UNION of keys seen in either population, so A and B are
+    always evaluated over the same resampled blocks of time — that is what
+    preserves the cross-coin correlation an iid bootstrap destroys.
+
+    An iid bootstrap treats 200 coins liquidating in the same minute as 200
+    independent observations. They are closer to one. This is the honest
+    interval; expect it to be several times wider.
+    """
+    keys = np.union1d(np.unique(a_key), np.unique(b_key))
+    n_k = len(keys)
+    if n_k == 0 or not len(a_val) or not len(b_val):
+        return (float("nan"), float("nan")), 0
+    # bucket observations by cluster once
+    a_buckets = {k: a_val[a_key == k] for k in np.unique(a_key)}
+    b_buckets = {k: b_val[b_key == k] for k in np.unique(b_key)}
+    empty = np.array([], dtype=float)
+    a_list = [a_buckets.get(k, empty) for k in keys]
+    b_list = [b_buckets.get(k, empty) for k in keys]
+
+    rng = np.random.default_rng([seed, 999, h_ord])
+    out = np.full(iters, np.nan)
+    for i in range(iters):
+        pick = rng.integers(0, n_k, size=n_k)
+        aa = np.concatenate([a_list[j] for j in pick]) if n_k else empty
+        bb = np.concatenate([b_list[j] for j in pick]) if n_k else empty
+        if len(aa) and len(bb):
+            out[i] = aa.mean() - bb.mean()
+    ok = out[~np.isnan(out)]
+    if not len(ok):
+        return (float("nan"), float("nan")), 0
+    lo, hi = np.percentile(ok, [2.5, 97.5])
+    return (float(lo), float(hi)), len(ok)
+
+
 def fmt(x):
     return "     n/a" if x is None or (isinstance(x, float) and np.isnan(x)) \
         else f"{x * 100:+8.4f}%"
