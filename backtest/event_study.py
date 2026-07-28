@@ -78,10 +78,26 @@ OUTPUT_ROOT = Path(__file__).resolve().parent / "output"
 
 BAR_MS = 300_000
 TF_MS = {"5m": 300_000, "1h": 3_600_000, "4h": 14_400_000}
-HORIZON_ORDER = ["15m", "1h", "6h"]
-HORIZONS_MS = {"15m": 900_000, "1h": 3_600_000, "6h": 21_600_000}
 
-BASELINE_WINDOW_MS = 3 * 86_400_000        # +/-3 days around each event
+# A signal declares its native TIMEFRAME; events, entries and forward returns
+# are all measured on that grid. Each timeframe carries its own horizon set —
+# 15m/1h/6h is meaningless on 4h bars, where one bar IS 4h.
+HORIZON_SETS = {
+    "5m": ["15m", "1h", "6h"],
+    "4h": ["24h", "48h", "72h"],
+}
+HORIZONS_MS = {
+    "15m": 900_000, "1h": 3_600_000, "6h": 21_600_000,
+    "24h": 86_400_000, "48h": 172_800_000, "72h": 259_200_000,
+}
+# Default entry-gap tolerance per native timeframe: how late the entry bar may
+# open after the signal bar closes before the event is dropped as unexecutable.
+DEFAULT_ENTRY_GAP_MIN = {"5m": 15, "4h": 240}
+# Default matched-baseline half-window. 4h bars are ~48x sparser than 5m, so a
+# +/-3d window would hold too few candidates to draw K=20 without replacement.
+DEFAULT_BASELINE_WINDOW_DAYS = {"5m": 3, "4h": 7}
+# Backwards-compatible alias (5m default) — experiments 1-3 were run with this.
+BASELINE_WINDOW_MS = 3 * 86_400_000
 
 # Baseline neighbourhood exclusion — DEFAULT 0 (disabled). See the module
 # docstring's "BASELINE EXCLUSION" note: any event-keyed exclusion of nearby
@@ -160,34 +176,37 @@ def join_higher_tf_asof(df_5m: pd.DataFrame, df_htf: pd.DataFrame | None,
 
 def forward_return_arrays(times: np.ndarray, opens: np.ndarray,
                           closes: np.ndarray, sig_idx: np.ndarray,
-                          max_entry_gap_ms: int):
+                          max_entry_gap_ms: int, bar_ms: int = BAR_MS,
+                          horizon_order: list[str] | None = None):
     """Entry mapping + forward returns for signal bars `sig_idx`.
 
     Entry = open of the first bar strictly after the signal bar, required to
     open within `max_entry_gap_ms` of the signal bar's close. Returns
     (rets: {horizon: float array (NaN=invalid)}, entry_ok, entry_t, entry_px),
-    all aligned to sig_idx.
+    all aligned to sig_idx. `bar_ms`/`horizon_order` follow the signal's native
+    timeframe.
     """
+    horizon_order = horizon_order or HORIZON_SETS["5m"]
     n = len(times)
     m = len(sig_idx)
     entry_ok = np.zeros(m, dtype=bool)
     entry_t = np.zeros(m, dtype=np.int64)
     entry_px = np.full(m, np.nan)
-    rets = {h: np.full(m, np.nan) for h in HORIZON_ORDER}
+    rets = {h: np.full(m, np.nan) for h in horizon_order}
     if m == 0:
         return rets, entry_ok, entry_t, entry_px
 
     ei = sig_idx + 1
     has_next = ei < n
     ei_safe = np.clip(ei, 0, n - 1)
-    sig_close = times[sig_idx] + BAR_MS
+    sig_close = times[sig_idx] + bar_ms
     entry_ok = has_next & (times[ei_safe] - sig_close <= max_entry_gap_ms)
     entry_t = times[ei_safe]
     entry_px = opens[ei_safe].astype(float)
     entry_ok &= entry_px > 0
 
-    close_times = times + BAR_MS
-    for h in HORIZON_ORDER:
+    close_times = times + bar_ms
+    for h in horizon_order:
         h_ms = HORIZONS_MS[h]
         target = entry_t + h_ms
         j = np.searchsorted(close_times, target, side="right") - 1
@@ -201,33 +220,79 @@ def forward_return_arrays(times: np.ndarray, opens: np.ndarray,
 
 # ---------------------------------------------------------------- per-coin
 
+def universe_mask(df5: pd.DataFrame, native_index: pd.DatetimeIndex, tf: str,
+                  min_vol: float) -> np.ndarray:
+    """Point-in-time universe membership on `native_index`.
+
+    Membership is always decided from 5m quote volume (trailing 24h, time-based
+    window) — the same measure the live bot's volume gate uses. For a native
+    timeframe coarser than 5m, each native bar takes the rolling value of the
+    last 5m bar CLOSING at or before that native bar's close, i.e. as of the
+    moment the signal decision is made. Never a later 5m bar.
+    """
+    roll24 = df5["volume_quote"].rolling("24h").sum().to_numpy(dtype=float)
+    if tf == "5m":
+        return roll24 >= min_vol
+    t5_close = index_ms(df5.index) + TF_MS["5m"]
+    tn_close = index_ms(native_index) + TF_MS[tf]
+    pos = np.searchsorted(t5_close, tn_close, side="right") - 1
+    vals = np.where(pos >= 0, roll24[np.clip(pos, 0, len(roll24) - 1)], np.nan)
+    return vals >= min_vol          # NaN compares False -> out of universe
+
+
+def dedup_first_of_cluster(event_times: np.ndarray, dedup_ms: int) -> np.ndarray:
+    """Boolean mask keeping the FIRST event of each cluster: once an event is
+    accepted, later events on the same coin are suppressed until `dedup_ms`
+    has elapsed. `event_times` must be ascending."""
+    keep = np.zeros(len(event_times), dtype=bool)
+    if dedup_ms <= 0:
+        keep[:] = True
+        return keep
+    last = np.iinfo(np.int64).min // 2
+    for i, t in enumerate(event_times):
+        if t - last >= dedup_ms:
+            keep[i] = True
+            last = t
+    return keep
+
+
 def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
                  period_end_exclusive: pd.Timestamp | None, min_vol: float,
                  k_baseline: int, seed: int, max_entry_gap_ms: int,
-                 excl_ms: int = 0):
+                 excl_ms: int = 0, tf: str = "5m", dedup_ms: int = 0,
+                 baseline_window_ms: int = BASELINE_WINDOW_MS,
+                 horizon_order: list[str] | None = None):
     """Full event-study pass for one coin. Returns a dict of light arrays
     (events + matched baseline returns) or None; frames are freed on return
-    so peak memory stays one coin's worth."""
+    so peak memory stays one coin's worth.
+
+    `tf` is the signal's native timeframe: events, entry and forward returns
+    are measured on that grid, while universe membership always comes from 5m
+    volume (see universe_mask)."""
+    horizon_order = horizon_order or HORIZON_SETS[tf]
+    bar_ms = TF_MS[tf]
     df5 = load_tf(coin, "5m", period_end_exclusive)
     if df5 is None or len(df5) < 100:
         return None
     df1h = load_tf(coin, "1h", period_end_exclusive)
     df4h = load_tf(coin, "4h", period_end_exclusive)
 
+    native = df5 if tf == "5m" else (df4h if tf == "4h" else None)
+    if native is None or len(native) < 10:
+        return None
+
     # Signals that compare a coin against a reference asset declare NEEDS_COIN
     # so they can identify (and skip) the reference itself.
     kw = {"coin": coin} if getattr(signal_mod, "NEEDS_COIN", False) else {}
     sig = signal_mod.compute(df5, df1h, df4h, **kw)
-    sig = sig.reindex(df5.index).fillna(False).to_numpy(dtype=bool)
+    sig = sig.reindex(native.index).fillna(False).to_numpy(dtype=bool)
 
-    times = index_ms(df5.index)
-    opens = df5["open"].to_numpy(dtype=float)
-    closes = df5["close"].to_numpy(dtype=float)
+    times = index_ms(native.index)
+    opens = native["open"].to_numpy(dtype=float)
+    closes = native["close"].to_numpy(dtype=float)
     n = len(times)
 
-    # Point-in-time universe: trailing 24h quote volume (time-based window).
-    roll24 = df5["volume_quote"].rolling("24h").sum().to_numpy(dtype=float)
-    in_univ = roll24 >= min_vol
+    in_univ = universe_mask(df5, native.index, tf, min_vol)
 
     start_ms = int(period_start.value // 10**6)
     period = times >= start_ms  # upper bound enforced by load truncation
@@ -237,16 +302,23 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     n_in_univ = len(cand_idx)
     if n_in_univ == 0:
         return {"coin": coin, "n_sig_raw": n_sig_raw, "n_in_univ": 0,
-                "n_dropped_no_entry": 0, "events": None}
+                "n_dropped_no_entry": 0, "n_pre_dedup": 0, "n_deduped": 0,
+                "events": None}
 
     ev_rets, ev_ok, ev_entry_t, ev_entry_px = forward_return_arrays(
-        times, opens, closes, cand_idx, max_entry_gap_ms)
-    keep = ev_ok
-    event_idx = cand_idx[keep]
-    n_dropped = int(n_in_univ - len(event_idx))
+        times, opens, closes, cand_idx, max_entry_gap_ms, bar_ms, horizon_order)
+    # De-overlap AFTER executability, so a suppressed window is never spent on
+    # an event that would have been dropped anyway.
+    sel = np.flatnonzero(ev_ok)
+    n_pre_dedup = len(sel)
+    n_dropped = int(n_in_univ - n_pre_dedup)
+    sel = sel[dedup_first_of_cluster(times[cand_idx[sel]], dedup_ms)]
+    n_deduped = int(n_pre_dedup - len(sel))
+    event_idx = cand_idx[sel]
     if len(event_idx) == 0:
         return {"coin": coin, "n_sig_raw": n_sig_raw, "n_in_univ": n_in_univ,
-                "n_dropped_no_entry": n_dropped, "events": None}
+                "n_dropped_no_entry": n_dropped, "n_pre_dedup": n_pre_dedup,
+                "n_deduped": n_deduped, "events": None}
 
     # Baseline pool: in-universe, in-period, executable entry. By default NO
     # event-keyed neighbourhood exclusion — see the module docstring: excluding
@@ -254,7 +326,7 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     # edge. excl_ms > 0 reproduces that biased variant for diagnostics only.
     has_entry = np.zeros(n, dtype=bool)
     if n > 1:
-        has_entry[:-1] = ((times[1:] - (times[:-1] + BAR_MS))
+        has_entry[:-1] = ((times[1:] - (times[:-1] + bar_ms))
                           <= max_entry_gap_ms) & (opens[1:] > 0)
     near_event = np.zeros(n, dtype=bool)
     all_sig_times = times[sig]
@@ -272,8 +344,8 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     coin_key = zlib.crc32(coin.encode("utf-8"))
     picks, pick_counts = [], []
     for m_i, e_i in enumerate(event_idx):
-        lo = np.searchsorted(pool_times, times[e_i] - BASELINE_WINDOW_MS, side="left")
-        hi = np.searchsorted(pool_times, times[e_i] + BASELINE_WINDOW_MS, side="right")
+        lo = np.searchsorted(pool_times, times[e_i] - baseline_window_ms, side="left")
+        hi = np.searchsorted(pool_times, times[e_i] + baseline_window_ms, side="right")
         pool = pool_all[lo:hi]
         take = min(k_baseline, len(pool))
         if take:
@@ -283,22 +355,24 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     all_picks = (np.concatenate(picks) if picks
                  else np.array([], dtype=np.int64))
     b_rets, _, _, _ = forward_return_arrays(
-        times, opens, closes, all_picks, max_entry_gap_ms)
+        times, opens, closes, all_picks, max_entry_gap_ms, bar_ms, horizon_order)
 
     offsets = np.concatenate([[0], np.cumsum(pick_counts)])
     base_split = {h: [b_rets[h][offsets[i]:offsets[i + 1]]
-                      for i in range(len(event_idx))] for h in HORIZON_ORDER}
+                      for i in range(len(event_idx))] for h in horizon_order}
 
     return {
         "coin": coin,
         "n_sig_raw": n_sig_raw,
         "n_in_univ": n_in_univ,
         "n_dropped_no_entry": n_dropped,
+        "n_pre_dedup": n_pre_dedup,
+        "n_deduped": n_deduped,
         "events": {
             "time_ms": times[event_idx],
-            "entry_time_ms": ev_entry_t[keep],
-            "entry_px": ev_entry_px[keep],
-            "ret": {h: ev_rets[h][keep] for h in HORIZON_ORDER},
+            "entry_time_ms": ev_entry_t[sel],
+            "entry_px": ev_entry_px[sel],
+            "ret": {h: ev_rets[h][sel] for h in horizon_order},
             "base": base_split,
             "n_base": np.array(pick_counts, dtype=np.int64),
         },
@@ -388,24 +462,34 @@ def fmt_pct(x: float) -> str:
 
 
 def build_summary(meta, diag, horizons, concentration) -> str:
+    a = meta["args"]
     L = []
-    L.append(f"EVENT STUDY — {meta['signal']}")
+    L.append(f"EVENT STUDY — {meta['signal']}  [{meta['timeframe']}-native]")
     L.append(f"run {meta['run_timestamp']}  commit {meta['git_commit'][:12]}  "
              f"period {meta['period_label']}")
-    L.append(f"universe: rolling 24h quote-vol >= ${meta['args']['min_24h_vol']:,.0f} "
-             f"(point-in-time) | entry: next-bar open, max gap "
-             f"{meta['args']['max_entry_gap_min']}m | cost {meta['args']['round_trip_cost']:.4f} round-trip")
-    excl_h = meta["args"]["baseline_exclusion_hours"]
+    L.append(f"universe: rolling 24h quote-vol >= ${a['min_24h_vol']:,.0f} "
+             f"(point-in-time, from 5m volume) | entry: next {meta['timeframe']} "
+             f"bar open, max gap {meta['entry_gap_min']}m | "
+             f"cost {a['round_trip_cost']:.4f} round-trip")
+    excl_h = a["baseline_exclusion_hours"]
     excl_s = ("no event-keyed exclusion (unbiased)" if excl_h <= 0
               else f"*** BIASED: excl +/-{excl_h}h of any signal bar ***")
-    L.append(f"baseline: K={meta['args']['k_baseline']} matched random in-universe bars/event, "
-             f"+/-3d same coin, {excl_s} | seed {meta['args']['seed']}")
+    L.append(f"baseline: K={a['k_baseline']} matched random in-universe "
+             f"{meta['timeframe']} bars/event, +/-{meta['baseline_window_days']}d "
+             f"same coin, {excl_s} | seed {a['seed']}")
+    if meta["dedup_hours"] > 0:
+        L.append(f"de-overlap: keep FIRST event per coin per "
+                 f"{meta['dedup_hours']}h window")
     L.append("")
+    dd = (f", de-overlapped {diag['n_deduped']}" if meta["dedup_hours"] > 0 else "")
     L.append(f"coins with events: {diag['n_coins_with_events']}/{diag['n_coins_processed']} | "
              f"events: {diag['n_events_final']} "
              f"(signal fired {diag['n_signal_bars_raw']}, in-universe {diag['n_in_universe']}, "
-             f"dropped no-entry {diag['n_dropped_no_entry']}) | "
+             f"dropped no-entry {diag['n_dropped_no_entry']}{dd}) | "
              f"events/day: {diag['events_per_day']:.2f}")
+    if meta["dedup_hours"] > 0:
+        L.append(f"event counts: raw (pre-dedup) {diag['n_pre_dedup']} -> "
+                 f"post-dedup {diag['n_events_final']}")
     top = ", ".join(f"{c}({n})" for c, n in concentration["top_coins"])
     L.append(f"concentration: top-5 coins hold {concentration['top5_share'] * 100:.1f}% "
              f"of events: {top}")
@@ -415,7 +499,7 @@ def build_summary(meta, diag, horizons, concentration) -> str:
            f"{'CI95(diff)':>22}{'net_diff':>10}{'net_ev':>10}")
     L.append(hdr)
     L.append("-" * len(hdr))
-    for h in HORIZON_ORDER:
+    for h in meta["horizons"]:
         s = horizons[h]
         ci = s["ci95_diff"]
         ci_s = (f"[{fmt_pct(ci[0]).strip()},{fmt_pct(ci[1]).strip()}]"
@@ -428,7 +512,7 @@ def build_summary(meta, diag, horizons, concentration) -> str:
     L.append("")
     L.append("returns are log-returns from entry open; diff = paired mean(event - "
              "mean of that event's baseline draws); net = minus round-trip cost.")
-    flags = [h for h in HORIZON_ORDER if horizons[h]["suspicious_positive"]]
+    flags = [h for h in meta["horizons"] if horizons[h]["suspicious_positive"]]
     if flags:
         L.append("")
         L.append(f"*** SANITY FLAG ({','.join(flags)}): strongly positive net-of-cost "
@@ -449,7 +533,16 @@ def main(argv=None):
     ap.add_argument("--k-baseline", type=int, default=20)
     ap.add_argument("--bootstrap-iters", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--max-entry-gap-min", type=int, default=15)
+    ap.add_argument("--max-entry-gap-min", type=int, default=None,
+                    help="entry bar must open within N minutes of the signal "
+                         "bar's close (default: per timeframe, 5m=15, 4h=240)")
+    ap.add_argument("--dedup-hours", type=float, default=0.0,
+                    help="per-coin de-overlap: after an accepted event, "
+                         "suppress further events on that coin for N hours, "
+                         "keeping the FIRST of each cluster. Default 0 (off)")
+    ap.add_argument("--baseline-window-days", type=float, default=None,
+                    help="matched-baseline half-window in days (default: per "
+                         "timeframe, 5m=3, 4h=7 — 4h bars are sparser)")
     ap.add_argument("--baseline-exclusion-hours", type=float,
                     default=DEFAULT_BASELINE_EXCLUSION_HOURS,
                     help="DIAGNOSTIC ONLY: exclude baseline candidates within "
@@ -488,6 +581,16 @@ def main(argv=None):
     signal_mod = importlib.import_module(f"backtest.signals.{args.signal}")
     signal_name = getattr(signal_mod, "SIGNAL_NAME", args.signal)
     params = getattr(signal_mod, "PARAMS", {})
+    tf = getattr(signal_mod, "TIMEFRAME", "5m")
+    if tf not in HORIZON_SETS:
+        ap.error(f"signal declares TIMEFRAME={tf!r}; supported: "
+                 f"{sorted(HORIZON_SETS)}")
+    horizon_order = HORIZON_SETS[tf]
+    entry_gap_min = (args.max_entry_gap_min if args.max_entry_gap_min is not None
+                     else DEFAULT_ENTRY_GAP_MIN[tf])
+    baseline_window_days = (args.baseline_window_days
+                            if args.baseline_window_days is not None
+                            else DEFAULT_BASELINE_WINDOW_DAYS[tf])
     # Optional one-shot hook for signals needing cross-coin reference data
     # (e.g. a BTC series): loaded once, under the SAME period truncation as
     # every per-coin frame, so a train run never reads a holdout row.
@@ -500,8 +603,10 @@ def main(argv=None):
     if not coins:
         sys.exit(f"no 5m parquets found under {DATA_ROOT / '5m'}")
 
-    max_gap_ms = args.max_entry_gap_min * 60_000
+    max_gap_ms = entry_gap_min * 60_000
     excl_ms = int(args.baseline_exclusion_hours * 3_600_000)
+    dedup_ms = int(args.dedup_hours * 3_600_000)
+    baseline_window_ms = int(baseline_window_days * 86_400_000)
     if excl_ms > 0:
         print("WARNING: --baseline-exclusion-hours > 0 biases the baseline "
               "(fabricates edge for up-move signals). Diagnostic use only.",
@@ -511,26 +616,31 @@ def main(argv=None):
     ev_times: list[int] = []
     ev_entry_t: list[int] = []
     ev_entry_px: list[float] = []
-    ev_ret = {h: [] for h in HORIZON_ORDER}
+    ev_ret = {h: [] for h in horizon_order}
     ev_nbase: list[int] = []
-    base_mean = {h: [] for h in HORIZON_ORDER}
-    base_pool = {h: [] for h in HORIZON_ORDER}
+    base_mean = {h: [] for h in horizon_order}
+    base_pool = {h: [] for h in horizon_order}
     diag = {"n_coins_processed": 0, "n_signal_bars_raw": 0, "n_in_universe": 0,
             "n_dropped_no_entry": 0, "n_events_final": 0,
-            "n_events_no_baseline": 0, "n_coins_with_events": 0}
+            "n_events_no_baseline": 0, "n_coins_with_events": 0,
+            "n_pre_dedup": 0, "n_deduped": 0}
 
     for i, coin in enumerate(coins):
         res = process_coin(
             coin, signal_mod, period_start=period_start,
             period_end_exclusive=period_end_exclusive,
             min_vol=args.min_24h_vol, k_baseline=args.k_baseline,
-            seed=args.seed, max_entry_gap_ms=max_gap_ms, excl_ms=excl_ms)
+            seed=args.seed, max_entry_gap_ms=max_gap_ms, excl_ms=excl_ms,
+            tf=tf, dedup_ms=dedup_ms, baseline_window_ms=baseline_window_ms,
+            horizon_order=horizon_order)
         if res is None:
             continue
         diag["n_coins_processed"] += 1
         diag["n_signal_bars_raw"] += res["n_sig_raw"]
         diag["n_in_universe"] += res["n_in_univ"]
         diag["n_dropped_no_entry"] += res["n_dropped_no_entry"]
+        diag["n_pre_dedup"] += res["n_pre_dedup"]
+        diag["n_deduped"] += res["n_deduped"]
         ev = res["events"]
         if ev is None:
             continue
@@ -543,7 +653,7 @@ def main(argv=None):
         ev_entry_px.extend(ev["entry_px"].tolist())
         ev_nbase.extend(ev["n_base"].tolist())
         diag["n_events_no_baseline"] += int((ev["n_base"] == 0).sum())
-        for h in HORIZON_ORDER:
+        for h in horizon_order:
             ev_ret[h].extend(ev["ret"][h].tolist())
             for arr in ev["base"][h]:
                 base_pool[h].append(arr)
@@ -559,7 +669,7 @@ def main(argv=None):
     diag["events_per_day"] = diag["n_events_final"] / period_days
 
     horizons = {}
-    for h_ord, h in enumerate(HORIZON_ORDER):
+    for h_ord, h in enumerate(horizon_order):
         pooled = (np.concatenate(base_pool[h]) if base_pool[h]
                   else np.array([], dtype=float))
         horizons[h] = horizon_stats(
@@ -586,7 +696,11 @@ def main(argv=None):
         "period_start": str(period_start),
         "period_end_exclusive": str(period_end_exclusive),
         "run_timestamp": run_ts,
-        "horizons": HORIZON_ORDER,
+        "horizons": horizon_order,
+        "timeframe": tf,
+        "entry_gap_min": entry_gap_min,
+        "dedup_hours": args.dedup_hours,
+        "baseline_window_days": baseline_window_days,
         "engine": "backtest.event_study",
     }
     summary = build_summary(meta, diag, horizons, concentration)
@@ -608,7 +722,7 @@ def main(argv=None):
             "signal_time": pd.to_datetime(ev_times, unit="ms", utc=True),
             "entry_time": pd.to_datetime(ev_entry_t, unit="ms", utc=True),
             "entry_px": ev_entry_px,
-            **{f"ret_{h}": ev_ret[h] for h in HORIZON_ORDER},
+            **{f"ret_{h}": ev_ret[h] for h in horizon_order},
             "n_baseline": ev_nbase,
         })
         events_df.to_csv(outdir / "events.csv", index=False)

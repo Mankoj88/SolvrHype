@@ -77,6 +77,28 @@ All three straddle zero with magnitude < 0.01% — two orders below the artifact
 the biased baseline produced (+0.56% at 6h). The corrected engine measures no
 edge where none exists.
 
+**4h / long-horizon mode** (`null_random_4h`, added 2026-07-28 with the 4h
+engine mode, required by amendment 1b). Run with the same flags as
+experiment 4 — `--dedup-hours 72`. 3,772 post-dedup events, 195 coins.
+
+| horizon | diff vs baseline | CI95 | straddles 0? |
+|---|---|---|---|
+| 24h | −0.0361% | [−0.2451, +0.1599] | ✓ |
+| 48h | −0.0692% | [−0.3472, +0.1978] | ✓ |
+| 72h | −0.0121% | [−0.3075, +0.2855] | ✓ |
+
+Magnitudes are larger than the 5m control purely because the horizons are
+longer and the event count smaller (more variance per observation); all three
+CIs straddle zero comfortably. The 4h machinery — native 4h indexing, the
+5m→4h point-in-time universe mapping, next-4h-bar entry, long-horizon lookups,
+72h de-overlap and the ±7d baseline window — measures no edge where none
+exists.
+
+A 5m regression check was also run alongside: `null_random` on SUI/ENA/NEAR
+reproduces its pre-refactor numbers exactly (1,076 events, 15m diff +0.0149%,
+CI [−0.0153, +0.0471]), confirming the timeframe generalisation left the 5m
+path that produced experiments 1–3 untouched.
+
 ---
 
 ## Experiment 1 — `legacy_dipbuy` (calibration, not a hypothesis)
@@ -180,23 +202,89 @@ before being run, and would consume its own multiplicity budget.
 
 ---
 
+## Experiment 4 — `trend_pullback_4h` (multiplicity budget: 4 of N)
+
+**Registered before running** — in `docs/backtest_preregistration.md`
+amendment 1c and verbatim in `backtest/signals/trend_pullback_4h.py`:
+
+> POWER GATE: post-dedup n_events >= 300 on full train, else verdict =
+> UNDERPOWERED (not PASS, not FAIL — the concept may be re-registered once with
+> relaxed trigger only if underpowered).
+> PASS = net-of-cost diff > 0 with CI95 excluding 0 at 48h OR 72h, AND
+> same-sign raw diff in both train halves (2025-08-01..2025-11-30 /
+> 2025-12-01..2026-03-31) at that same horizon.
+> FAIL = anything else. No post-hoc sign-flipping, no parameter re-tuning on
+> train. Cost stays 0.0015 round-trip.
+
+Signal (4h native, closed bars): `uptrend[t] = EMA20[t] > EMA50[t] AND
+close[t] > EMA50[t]`; `trigger[t] = uptrend[t] AND low[t] <= EMA20[t] AND
+close[t] >= EMA20[t]`. PARAMS `{ema_fast: 20, ema_slow: 50,
+min_history_days: 20}`. Entry at the next 4h bar's open; horizons 24h/48h/72h;
+baseline K=20 in-universe 4h bars, same coin, ±7d, no event-keyed exclusion;
+de-overlap keeps the FIRST event per coin per 72h.
+
+Reproduce: `python -m backtest.event_study --signal trend_pullback_4h --dedup-hours 72 [--sub-period half1|half2]`
+
+**Event counts.** Full train: signal fired 10,763 → 6,311 in-universe → 6,310
+executable → **1,969 post-dedup** (4,341 de-overlapped), 8.10/day, 195 coins,
+top-5 concentration 7.0%. The de-overlap removes 69% of raw events, versus 39%
+for the random null — the real trigger clusters within trends, as expected.
+
+**POWER GATE: passed** (1,969 ≥ 300). This is a genuine FAIL, not UNDERPOWERED,
+so the "re-register once with relaxed trigger" escape hatch does **not** apply.
+
+| period | horizon | diff | CI95 | net-of-cost diff |
+|---|---|---|---|---|
+| full train | 24h | −1.0990% | [−1.3815, −0.7963] | −1.2490% |
+| full train | 48h | −1.7904% | [−2.1757, −1.4018] | −1.9404% |
+| full train | 72h | −2.3313% | [−2.7673, −1.8867] | −2.4813% |
+| half1 | 48h | −2.2866% | [−2.8814, −1.6757] | −2.4366% |
+| half1 | 72h | −2.8922% | [−3.5698, −2.1771] | −3.0422% |
+| half2 | 48h | −1.1127% | [−1.5525, −0.6850] | −1.2627% |
+| half2 | 72h | −1.4933% | [−2.0257, −0.9479] | −1.6433% |
+
+**Verdict: FAIL.** Criterion (a) fails in the strongest possible direction —
+the net-of-cost diff is not merely ≤ 0, it is −1.9% to −2.5% at the registered
+horizons with CI far from zero. Buying a pullback to the 20-EMA inside a 4h
+uptrend underperformed a matched random entry in the same coin and week by
+about 2.3% over 72h.
+
+Two honest caveats on reading this. First, absolute returns are negative
+across the board in this sample (baseline 72h mean is −0.55%) — the train
+period was a broad alt drawdown, so what is measured is *relative*
+underperformance, which is exactly what the diff metric isolates. Second, the
+effect is consistently negative in both halves, which again invites "then fade
+it". As with experiment 3, **the pre-registration prohibits that**: a short or
+fade variant is a NEW hypothesis requiring its own registration and its own
+slot in the multiplicity budget. It is not licensed by this result.
+
+The engine was validated in this exact configuration before the signal was
+scored — see the 4h null control above, which reads zero.
+
+---
+
 ## Combined verdict table
 
 Signs are of the **net-of-cost diff**; where the raw diff sign differs across
 halves that is called out, since criterion (b) is about the effect itself.
 
-| signal | full-train net diff (1h) | full-train net diff (6h) | half1 sign | half2 sign | events/day | verdict |
+Experiments 1–3 are 5m-native (horizons 15m/1h/6h); experiment 4 is 4h-native
+(horizons 24h/48h/72h), so its columns report the 48h/72h pair.
+
+| signal | full-train net diff (short) | full-train net diff (long) | half1 sign | half2 sign | events/day | verdict |
 |---|---|---|---|---|---|---|
-| `legacy_dipbuy` (calibration) | −0.0612% | −0.0398% | − (6h +0.004%) | − | 136.05 | **FAIL** |
-| `breakout_24h` (exp 2) | −0.1240% | −0.3545% | − | − | 142.74 | **FAIL** |
-| `rel_strength_btc` (exp 3) | −0.2034% | −0.4646% | − | − | 1547.70 | **FAIL** |
+| `legacy_dipbuy` (calibration) | −0.0612% (1h) | −0.0398% (6h) | − (6h +0.004%) | − | 136.05 | **FAIL** |
+| `breakout_24h` (exp 2) | −0.1240% (1h) | −0.3545% (6h) | − | − | 142.74 | **FAIL** |
+| `rel_strength_btc` (exp 3) | −0.2034% (1h) | −0.4646% (6h) | − | − | 1547.70 | **FAIL** |
+| `trend_pullback_4h` (exp 4) | −1.9404% (48h) | −2.4813% (72h) | − | − | 8.10 | **FAIL** |
 
 Criterion detail:
 
-| signal | (a) net diff > 0, CI excl. 0 @1h or 6h | (b) same sign both halves | (c) ≥5 events/day |
+| signal | (a) net diff > 0, CI excl. 0 | (b) same sign both halves | (c) power / rate |
 |---|---|---|---|
-| `breakout_24h` | ✗ | ✗ (raw 1h: +0.067% vs −0.032%) | ✓ |
-| `rel_strength_btc` | ✗ | ✓ (consistently negative) | ✓ |
+| `breakout_24h` | ✗ | ✗ (raw 1h: +0.067% vs −0.032%) | ✓ 142.7/day |
+| `rel_strength_btc` | ✗ | ✓ (consistently negative) | ✓ 1547.7/day |
+| `trend_pullback_4h` | ✗ (−1.94% / −2.48%) | ✓ (consistently negative) | ✓ 1,969 ≥ 300 post-dedup |
 
 No candidate is declared. The holdout stays sealed.
 
@@ -207,10 +295,21 @@ No candidate is declared. The holdout stays sealed.
 | # | signal | status |
 |---|---|---|
 | — | `legacy_dipbuy` | calibration, not budgeted — FAIL (no net-of-cost edge) |
+| — | `null_random`, `null_random_4h` | engine controls, not budgeted — both read ~0 |
 | 2 | `breakout_24h` | FAIL |
 | 3 | `rel_strength_btc` | FAIL |
+| 4 | `trend_pullback_4h` | FAIL (power gate passed: 1,969 ≥ 300) |
 
-Three ideas tested on train, zero survivors, holdout untouched. Per the
+Four ideas tested on train, zero survivors, holdout untouched. Per the
 pre-registration's multiplicity rule, any future PASS must clear either a
 Bonferroni-adjusted threshold reflecting the running count of tested variants,
-or the cross-sub-period consistency requirement used here.
+or the cross-sub-period consistency requirement used here — and with four
+hypotheses now spent, a Bonferroni-adjusted alpha would be alpha/4 or tighter.
+
+A pattern worth naming, though it is an observation and not a registered
+finding: every long-side entry trigger tested so far — dip-buy, breakout,
+relative strength, trend pullback — underperforms a matched random entry in
+the same coin and window, and the underperformance grows with horizon. That is
+consistent with a train period that was a broad alt drawdown. It is NOT a
+licence to invert any of these signals; each inversion is a new hypothesis
+requiring its own registration.

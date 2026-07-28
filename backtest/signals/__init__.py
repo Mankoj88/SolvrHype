@@ -5,6 +5,14 @@ Each module exposes:
     PARAMS: dict     (frozen; mirrors its source config, never re-tuned here)
     compute(df_5m, df_1h, df_4h) -> pd.Series[bool] on df_5m.index
 
+Optional:
+    TIMEFRAME = "4h"     -> the signal's NATIVE grid (default "5m"). compute()
+                            must then return its series on df_4h.index, events
+                            are evaluated on closed 4h bars, entry is the next
+                            4h bar's open, and the horizon set becomes
+                            24h/48h/72h. Universe membership still comes from
+                            5m volume, taken as of the native bar's close.
+
 Optional, for signals needing more than one coin's own frames:
     NEEDS_COIN = True    -> compute() is called with an extra `coin=` keyword,
                             so a signal can identify/skip a reference asset.
