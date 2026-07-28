@@ -469,17 +469,43 @@ on A at 1h. Three checks:
    A−B at 1h goes from +1.2237% to **+1.6329%** (undeduped basis). A
    same-bar leak would have destroyed the effect; instead it strengthens.
    This rules out the leak the flag warns about.
-3. **De-overlap robustness.** With `--dedup-hours 0` the effect survives and is
-   larger (A−B at 1h = +1.2237% undeduped vs +0.4548% deduped), so the result
-   is not an artifact of the de-overlap rule. The deduped figure is the
-   conservative one and is what the verdict uses.
+3. **De-overlap robustness — and it splits the two horizons.** With
+   `--dedup-hours 0`:
+
+   | horizon | A−B deduped (registered) | A−B undeduped | stable? |
+   |---|---|---|---|
+   | 1h | +0.4548% | +1.2237% | **yes** — same sign, larger undeduped |
+   | 6h | −0.7450% | **+1.5086%** | **no** — sign inverts |
+
+   (undeduped: A n=9,058 mean_ev 1h +1.3585% / 6h +0.6840%; B n=42,417
+   1h +0.1348% / 6h −0.8246%. Undeduped CIs are anti-conservative because
+   events overlap heavily, so these are point-estimate diagnostics, not scores.)
+
+   The **1h positive is robust** to the de-overlap choice; the **6h negative is
+   not — it flips sign entirely**. This is a robustness diagnostic reported as
+   context, NOT a re-score: the registered configuration is 6h de-overlap, and
+   under it the MECHANISM-FALSIFIED condition is triggered, full stop. But it
+   means the two labels do not deserve equal weight (see below).
 
 **Multiplicity.** Under Bonferroni for six experiments (α = 0.05/6, a 99.17%
-interval) the results split: the 1h positive **survives** ([+0.0511, +0.8612],
-still excluding 0) while the 6h negative **does not** ([−1.5034, +0.0041],
-including 0). Experiment 6 registered cross-sub-period consistency rather than
-Bonferroni, so this is context and not a scoring change — but it is worth
-knowing that the falsification signal is the weaker of the two.
+interval) the results split the same way: the 1h positive **survives**
+([+0.0511, +0.8612], still excluding 0) while the 6h negative **does not**
+([−1.5034, +0.0041], including 0). Experiment 6 registered cross-sub-period
+consistency rather than Bonferroni, so this is context and not a scoring change.
+
+**The two labels are not equally solid.** Both were triggered under the
+registered configuration and both are reported as triggered. But the 1h PASS
+survives every robustness check applied to it (Bonferroni, de-overlap removal,
+strictly-prior liquidation data, both halves same-signed), while the 6h
+MECHANISM-FALSIFIED fails two of them independently — it does not survive
+Bonferroni, and it inverts sign when de-overlap is removed. Stating that is not
+a re-score and does not clear the registration ambiguity; the falsification
+condition triggered as written and stays on the record. It does mean that
+whoever resolves the ambiguity should know the falsification rests on the
+shakier of the two measurements, and that the 6h horizon is where experiment
+5's fat-tail instability bites hardest (at 6h the horizon equals the de-overlap
+window, so the deduped sample barely overlaps while the undeduped one overlaps
+almost completely — they are close to measuring different things).
 
 **Honest weaknesses.** half1's 1h A−B CI straddles zero ([−0.0656, +1.0480]);
 only the sign condition is met there, not significance. And the 1h/6h sign
