@@ -383,7 +383,7 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
         pick_counts.append(take)
     all_picks = (np.concatenate(picks) if picks
                  else np.array([], dtype=np.int64))
-    b_rets, _, _, _ = forward_return_arrays(
+    b_rets, _, b_entry_t, b_entry_px = forward_return_arrays(
         times, opens, closes, all_picks, max_entry_gap_ms, bar_ms, horizon_order)
 
     offsets = np.concatenate([[0], np.cumsum(pick_counts)])
@@ -414,6 +414,17 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
             "ret": {h: ev_rets[h][sel] for h in horizon_order},
             "base": base_split,
             "n_base": np.array(pick_counts, dtype=np.int64),
+            # The individual baseline draws. Purely additive output — nothing
+            # here feeds selection or statistics — so downstream studies can
+            # give the baseline the SAME treatment as the events (e.g. the
+            # maker-fill simulation of amendment 5).
+            "base_draws": {
+                "time_ms": times[all_picks],
+                "entry_time_ms": b_entry_t,
+                "entry_px": b_entry_px,
+                "ret": b_rets,
+                "event_ord": np.repeat(np.arange(len(event_idx)), pick_counts),
+            },
         },
     }
 
@@ -617,6 +628,10 @@ def main(argv=None):
     ap.add_argument("--extra-cost", type=float, nargs="*", default=None,
                     help="additional round-trip cost scenarios to report "
                          "alongside --round-trip-cost (e.g. a fee-only floor)")
+    ap.add_argument("--dump-baseline", action="store_true",
+                    help="also write baseline_draws.csv (one row per matched "
+                         "random draw) so downstream studies can treat the "
+                         "baseline identically to the events")
     ap.add_argument("--mfe-mae", action="store_true",
                     help="also report the MFE/MAE excursion profile of events "
                          "within --mfe-mae-hours of entry (descriptive only)")
@@ -700,6 +715,7 @@ def main(argv=None):
     ev_entry_px: list[float] = []
     ev_mfe: list[float] = []
     ev_mae: list[float] = []
+    bd_rows: list[dict] = []
     ev_ret = {h: [] for h in horizon_order}
     ev_nbase: list[int] = []
     base_mean = {h: [] for h in horizon_order}
@@ -747,6 +763,17 @@ def main(argv=None):
             base_mean[h].extend(
                 float(np.nanmean(a)) if len(a) and not np.all(np.isnan(a))
                 else float("nan") for a in ev["base"][h])
+        if args.dump_baseline and ev.get("base_draws") is not None:
+            bd = ev["base_draws"]
+            if len(bd["time_ms"]):
+                bd_rows.append(pd.DataFrame({
+                    "coin": coin,
+                    "event_ord": bd["event_ord"],
+                    "signal_time": pd.to_datetime(bd["time_ms"], unit="ms", utc=True),
+                    "entry_time": pd.to_datetime(bd["entry_time_ms"], unit="ms", utc=True),
+                    "entry_px": bd["entry_px"],
+                    **{f"ret_{h}": bd["ret"][h] for h in horizon_order},
+                }))
         if m:
             print(f"[{i + 1}/{len(coins)}] {coin}: events={m}", file=sys.stderr)
 
@@ -827,6 +854,9 @@ def main(argv=None):
             "n_baseline": ev_nbase,
         })
         events_df.to_csv(outdir / "events.csv", index=False)
+    if args.dump_baseline and bd_rows:
+        pd.concat(bd_rows, ignore_index=True).to_csv(
+            outdir / "baseline_draws.csv", index=False)
 
     print(summary)
     print(f"\noutput: {outdir}", file=sys.stderr)

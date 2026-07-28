@@ -626,6 +626,128 @@ Cluster keys were unaffected, being used only for grouping.
 
 ---
 
+## Execution study — maker-side entry for `legacy_dipbuy` (not a signal experiment)
+
+**Registered before running** — `docs/backtest_preregistration.md` amendment 5.
+
+**This is an execution study, not a signal hypothesis.** It proposes no new
+entry rule and tests no new predictor, so it does **not** consume the signal
+multiplicity budget (still 6). It carries its own control: 8 pre-registered
+grid cells, Bonferroni α = 0.05/8 = 0.00625 (a 99.375% interval) for
+condition (i).
+
+Question: experiment 1 (`legacy_dipbuy`), rescored under the corrected baseline
+of amendment 1a, was the one signal with a positive **raw** diff versus matched
+random entry and CI95 excluding zero at every horizon (6h: +0.1102%). It failed
+only because the edge was smaller than the round-trip taker cost. Does
+maker-side entry close that gap, or does adverse selection eat the saving?
+
+Design: for every event **and every one of its baseline draws, identically** —
+limit buy at `P_lim = P0 × (1 − offset)` placed at the next 5m bar's open;
+filled iff the 1s tape trades **strictly below** `P_lim` within window W (strict
+`<`, because 1s OHLCV cannot model queue position); exit at the same wall-clock
+instant and same price as the taker path, so the two differ only in entry price
+and fill probability; unfilled contributes 0 to EV per signal.
+
+**Fees verified 2026-07-28** against the official Hyperliquid documentation
+([base-tier perps: taker 0.045%, maker 0.015% per leg](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees),
+maker being a positive charge, not a rebate). These match the registered
+assumptions, so no substitution was needed: maker-entry + taker-exit = 0.0006,
+both-maker = 0.0003, both-taker = 0.0009, with 0.0015 retained as the
+conservative spread-inclusive reference.
+
+Inference: cluster-robust block bootstrap over whole UTC-hours (amendment
+4c-bis standing rule); iid intervals reported for comparison only.
+
+Reproduce: `python -m backtest.event_study --signal legacy_dipbuy --dump-baseline`
+then `python -m backtest.execution_study`
+
+### Outcome: **FAIL** — no grid cell satisfied all three conditions
+
+Runtime: one streaming pass, **362 s** for 694,259 windows (33,061 events +
+661,198 baseline draws) across 243 day-files. Per-event file reads were never
+attempted; at ~18 MiB/day this design was the only feasible one.
+
+#### Decision rule, all 8 cells × 2 horizons (no cherry-picking)
+
+| h | offset | W | EV_ev − EV_base | CI iid (95%) | CI clustered (Bonf.) | (i) | (ii) | (iii) |
+|---|---|---|---|---|---|---|---|---|
+| 1h | 0.05% | 5 | +0.0517% | [+0.0367, +0.0662] | [−0.0171, +0.1796] | ✗ | ✗ | ✓ |
+| 1h | 0.05% | 15 | +0.0587% | [+0.0434, +0.0744] | [−0.0156, +0.1932] | ✗ | ✗ | ✓ |
+| 1h | 0.10% | 5 | +0.0510% | [+0.0367, +0.0659] | [−0.0123, +0.1613] | ✗ | ✗ | ✓ |
+| 1h | 0.10% | 15 | +0.0566% | [+0.0408, +0.0724] | [−0.0145, +0.2081] | ✗ | ✗ | ✓ |
+| 1h | 0.25% | 5 | +0.0415% | [+0.0291, +0.0542] | [−0.0120, +0.1494] | ✗ | ✗ | ✓ |
+| 1h | 0.25% | 15 | +0.0452% | [+0.0313, +0.0595] | [−0.0208, +0.1643] | ✗ | ✗ | ✓ |
+| 1h | 0.50% | 5 | +0.0372% | [+0.0263, +0.0483] | [−0.0065, +0.1425] | ✗ | ✗ | ✓ |
+| 1h | 0.50% | 15 | +0.0400% | [+0.0270, +0.0529] | [−0.0149, +0.1453] | ✗ | ✗ | ✓ |
+| **6h** | 0.05% | 5 | +0.0372% | [+0.0003, +0.0736] | [−0.2439, +0.2898] | ✗ | ✗ | ✓ |
+| **6h** | 0.05% | 15 | +0.0689% | [+0.0300, +0.1080] | [−0.2251, +0.3179] | ✗ | ✗ | ✓ |
+| **6h** | 0.10% | 5 | +0.0271% | [−0.0074, +0.0620] | [−0.2815, +0.2680] | ✗ | ✗ | ✓ |
+| **6h** | 0.10% | 15 | +0.0581% | [+0.0192, +0.0968] | [−0.2265, +0.3027] | ✗ | ✗ | ✓ |
+| **6h** | 0.25% | 5 | +0.0110% | [−0.0196, +0.0416] | [−0.2515, +0.2385] | ✗ | ✗ | ✗ |
+| **6h** | 0.25% | 15 | +0.0422% | [+0.0062, +0.0772] | [−0.2219, +0.2939] | ✗ | ✗ | ✓ |
+| **6h** | 0.50% | 5 | +0.0233% | [−0.0023, +0.0477] | [−0.1699, +0.2224] | ✗ | ✗ | ✓ |
+| **6h** | 0.50% | 15 | +0.0454% | [+0.0145, +0.0751] | [−0.1957, +0.2491] | ✗ | ✗ | ✓ |
+
+Condition (i) fails in **every** cell: the point estimate is positive
+throughout and the iid interval excludes zero in 12 of 16, but **not one
+clustered interval excludes zero.** Same lesson as experiment 6 — the iid
+interval is 5–10× too narrow once simultaneous multi-coin events are counted as
+the single events they are. Condition (ii) fails everywhere too: EV net at
+0.0006 is negative in every cell at both horizons (see the grid's `EV@6bp`
+column), so even a free-lunch fee assumption does not produce a positive
+expectation.
+
+#### The reason: adverse selection, and it is brutal
+
+The fill rule pays you `offset` when you get filled. If fills were random,
+`ret|filled` (from the better price `P_lim`) would beat `ret|not-filled` (from
+`P0`) by roughly that offset. It does the opposite, by a near-constant margin:
+
+| horizon | offset | fill% | ret\|filled | ret\|not-filled | gap | offset credit | **adverse selection** |
+|---|---|---|---|---|---|---|---|
+| 1h | 0.05% | 78.3% | −0.0204% | +0.5001% | −0.5205% | +0.0500% | **−0.5705%** |
+| 1h | 0.10% | 68.4% | −0.0127% | +0.4124% | −0.4251% | +0.1001% | **−0.5251%** |
+| 1h | 0.25% | 44.3% | +0.0053% | +0.2905% | −0.2852% | +0.2503% | **−0.5355%** |
+| 1h | 0.50% | 22.7% | +0.0823% | +0.1923% | −0.1100% | +0.5013% | **−0.6113%** |
+| 6h | 0.05% | 78.3% | −0.1829% | +0.3923% | −0.5752% | +0.0500% | **−0.6252%** |
+| 6h | 0.10% | 68.4% | −0.1875% | +0.3142% | −0.5016% | +0.1001% | **−0.6017%** |
+| 6h | 0.25% | 44.3% | −0.1974% | +0.1814% | −0.3789% | +0.2503% | **−0.6292%** |
+| 6h | 0.50% | 22.8% | −0.1057% | +0.0527% | −0.1585% | +0.5013% | **−0.6597%** |
+
+Adverse selection sits at **−0.52% to −0.66% regardless of offset**, swamping
+the 0.05–0.50% credit at every setting. Deepening the offset buys a larger
+credit and a proportionally worse fill population, so the two cancel — which is
+why EV per signal barely moves across the grid. The trades you *miss* are the
+good ones: at 0.05%/15min the missed 21.7% average **+0.39%** at 6h while the
+filled 78.3% average **−0.18%**.
+
+This is the mechanism in one line: **a resting bid below the market is filled
+precisely when the dip keeps dipping.** legacy_dipbuy already selects for
+falling price; a passive order on top of it selects harder for the same thing.
+
+#### Note on scope and a boundary incident
+
+The baseline received the identical maker treatment throughout — that is what
+makes EV_ev − EV_base the decision-relevant quantity, and it is why the study
+needed the engine's new (purely additive) `--dump-baseline` output. Both the
+null control and legacy_dipbuy itself reproduce to the digit after that change
+(null −0.0036/−0.0064/+0.0062%; dipbuy +0.0608/+0.0888/+0.1102%), so amendment
+1b is satisfied.
+
+**Holdout boundary incident, disclosed.** The first run let a 15-minute fill
+window opened late on 2026-03-31 cross midnight and read
+`date=2026-04-01/candles.parquet` — a holdout file. It touched **0 events and
+11 of 661,198 baseline draws** (0.0017%), and the data read was ~15 minutes of
+1s lows used only to decide fills; no holdout return was measured or reported.
+That first run's numbers were **discarded, not reported**. The study was re-run
+with windows hard-clamped at the holdout boundary (conservative — a truncated
+window can only produce fewer fills) plus a guard that aborts if any day-file at
+or after 2026-04-01 would be opened. The re-run confirms 243 day-files, last day
+2026-03-31, 11 windows clamped. Every number above comes from the clean run.
+
+---
+
 ## Combined verdict table
 
 Signs are of the **net-of-cost diff**; where the raw diff sign differs across
@@ -705,3 +827,11 @@ caught by asking what the number would look like if it were wrong, rather than
 by finding the number implausible. Any future cross-sectional signal on this
 dataset must be scored with cluster-robust inference from the start, and any
 future registration should say so before the first run.
+
+The execution study closes the remaining escape hatch. `legacy_dipbuy`'s raw
+edge was real but sub-cost, so the natural hope was that paying the maker fee
+instead of the taker fee would close a ~0.09pp gap. It cannot: adverse selection
+costs **0.52–0.66%** at every offset tested, an order of magnitude more than the
+fee saving, because a resting bid under a falling price is filled exactly when
+the fall continues. Cost was never the binding constraint — the edge does not
+survive contact with the mechanics of getting filled at all.

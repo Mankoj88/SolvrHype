@@ -224,8 +224,86 @@ observation than to hundreds; (b) an effect that cannot clear realistic costs is
 significant it is; (c) an effect carried by a handful of extreme hours is an anecdote about those
 hours, not a strategy.
 
+### 4c-bis. Standing rule adopted after experiment 6 (2026-07-28)
+Cross-sectional signals on this dataset MUST be scored with cluster-robust inference from the first
+run, and the clustering unit must be registered before that run. Experiment 6's apparent effect was an
+artifact of treating a market-wide liquidation cascade — one event striking 40-112 coins in the same
+UTC hour — as 40-112 independent observations. Default clustering unit: the UTC hour across coins.
+
 ### 4c. What this amendment does NOT authorise
 No candidate is declared by computing this rule. Even a CONTESTED PASS only makes experiment 6
 ELIGIBLE to be nominated as the single holdout candidate; nominating it, and thereby consuming the
 single-use holdout, remains a separate and explicit human decision. The holdout must not be read,
 downloaded, or aggregated as part of evaluating this amendment.
+
+---
+
+## Amendment 5 — 2026-07-28
+
+Made while the holdout is still sealed. Relaxes no holdout rule. TRAIN only.
+
+### 5a. Registration — Execution study: maker-side entry for legacy_dipbuy
+Registered BEFORE anything was computed.
+
+**This is an EXECUTION study, not a signal hypothesis.** It proposes no new entry rule and tests no new
+predictor. It asks whether an edge already measured on an EXISTING signal survives a different way of
+getting filled. It therefore does NOT consume the signal multiplicity budget (which stands at 6), and
+carries its own multiplicity control instead: 8 pre-registered grid cells, Bonferroni alpha = 0.05/8.
+
+Motivation: experiment 1 (legacy_dipbuy), once rescored under the corrected baseline of amendment 1a,
+was the one signal with a positive RAW diff versus a matched random entry and CI95 excluding zero at
+every horizon (6h: +0.1102%). It failed only because the edge was smaller than the 0.15% round-trip
+taker cost. The question is whether maker-side entry closes that gap, or whether adverse selection —
+being filled preferentially when price keeps falling — eats the saving.
+
+SUBJECT: signal = legacy_dipbuy, UNCHANGED. TRAIN only. The existing engine event set and its existing
+matched random baseline draws; the baseline receives the IDENTICAL maker treatment, because the
+decision-relevant quantity is EV_events minus EV_baseline, not EV_events alone.
+
+MAKER FILL SIMULATION, applied identically to every event and every baseline draw:
+  - reference price P0 = open of the next 5m bar (the existing taker entry convention);
+  - place a limit buy at P_lim = P0 * (1 - offset) at that bar's open;
+  - FILL RULE (deliberately conservative): filled iff min(1s low) over fill window W is STRICTLY BELOW
+    P_lim. 1s OHLCV cannot model queue position, so the tape is required to trade THROUGH the level
+    rather than merely touch it. Fill price = P_lim; fill timestamp = first 1s bar breaching it;
+  - EXIT: fixed wall clock at (signal bar close + horizon), the same instant and the same exit price
+    for the maker and taker paths, so the two differ only in entry price and fill probability;
+  - horizons 1h and 6h, with 6h PRIMARY (experiment 1's positive raw diff was measured there);
+  - not filled within W = no trade, contributing 0 to EV per signal.
+
+GRID (pre-registered; ALL 8 cells reported, no cherry-picking):
+  offset in {0.05%, 0.10%, 0.25%, 0.50%}  x  W in {5min, 15min}.
+
+METRICS per cell, computed separately for events and for baseline draws:
+  1. fill_rate
+  2. mean return | filled (raw, P_lim to exit)
+  3. mean return | NOT filled, counterfactual from P0 to exit — the adverse-selection yardstick:
+     compare against (2)
+  4. EV per signal = fill_rate * (mean return | filled); unfilled contribute 0
+  5. EV per signal net of cost at 0.0006 (maker entry + taker exit) and 0.0003 (both maker), plus the
+     taker path at 0.0009 and 0.0015 for reference
+  6. EV_events minus EV_baseline
+
+FEES — VERIFIED 2026-07-28 against the official Hyperliquid documentation
+(https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees): base tier (Tier 0) perpetuals
+**taker 0.045%, maker 0.015%** per leg, maker being a positive charge and not a rebate at base tier.
+These MATCH the figures assumed above, so no substitution is needed: maker entry + taker exit =
+0.015% + 0.045% = 0.060% = 0.0006; both maker = 0.030% = 0.0003; both taker = 0.090% = 0.0009. The
+0.0015 reference retains the conservative spread allowance used since experiment 5. Rebates exist only
+in top volume tiers and are not assumed here.
+
+INFERENCE: cluster-robust block bootstrap resampling whole UTC-hours across coins (2000 iterations,
+seed 42), per the standing rule of 4c-bis. iid intervals are reported alongside FOR COMPARISON ONLY
+and carry no decision weight.
+
+### 5b. Pre-registered decision rule
+PASS if and only if, in AT LEAST ONE grid cell, all three hold:
+  (i)   EV_events minus EV_baseline > 0 with cluster-robust CI excluding 0 at the Bonferroni-adjusted
+        alpha of 0.05/8 (a 99.375% interval);
+  (ii)  EV_events net at 0.0006 > 0 with cluster-robust CI95 excluding 0;
+  (iii) the sign of (i) is the same in both train halves.
+FAIL = anything else. No re-tuning of offsets or windows after seeing results.
+
+A PASS here would mean only that the maker execution path is worth further study; it is NOT a signal
+result, does NOT declare a holdout candidate, and does NOT resurrect experiment 1, whose own verdict
+stands.
