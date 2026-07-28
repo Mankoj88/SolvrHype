@@ -22,8 +22,33 @@ Conventions (leak-proof by construction):
   * Higher-TF context for signals: join_higher_tf_asof() aligns the last 1h/4h
     bar CLOSED strictly before each 5m bar close (no partial-bar leakage).
   * Baseline: for each event, K random in-universe bars of the SAME coin
-    within +/-3 days, excluding +/-6h around ANY event of the signal on that
-    coin — controls for coin identity and period drift.
+    within +/-3 days — controls for coin identity and period drift.
+
+BASELINE EXCLUSION — WHY THERE IS NONE BY DEFAULT (measured 2026-07-28):
+    An earlier revision excluded baseline candidates within +/-6h of any
+    signal bar, intending to stop the baseline from re-sampling the event
+    itself. That exclusion MANUFACTURES edge, and the artifact is large.
+    A bar sitting a few hours BEFORE an event has a forward window that
+    captures the run-up INTO that event. Excluding those bars strips the
+    baseline pool of its best forward returns, so the baseline sinks and the
+    signal looks predictive. Measured on breakout_24h over SUI/ENA/NEAR:
+
+        bars 0-6h BEFORE an event (excluded) : mean 6h fwd ret  +2.19%
+        bars 0-6h AFTER  an event (excluded) : mean 6h fwd ret  +0.07%
+        surviving baseline pool              : mean 6h fwd ret  -0.56%
+        the event bars themselves            : mean 6h fwd ret  +0.15%
+
+    The 6h diff-vs-baseline scaled monotonically with the exclusion width
+    (0h: +0.01%, 1h: +0.08%, 6h: +0.56%, 12h: +0.72%) while the event mean
+    never moved — the whole effect lived in the corrupted baseline. With the
+    exclusion the question silently becomes "rallies vs periods with no
+    rally", which answers itself.
+
+    So: no event-keyed exclusion. The pool is every in-universe, executable
+    bar in the +/-3d window. It may include event bars (a few % of the pool),
+    which dilutes a real effect slightly — an error toward the NULL, the safe
+    direction for a program hunting for edge. --baseline-exclusion-hours
+    reproduces the biased variant for diagnostics only.
   * PERIOD GUARD: default runs read ONLY the pre-registered TRAIN window
     (docs/backtest_preregistration.md). Anything later requires --holdout AND
     --i-understand-single-use together.
@@ -57,11 +82,23 @@ HORIZON_ORDER = ["15m", "1h", "6h"]
 HORIZONS_MS = {"15m": 900_000, "1h": 3_600_000, "6h": 21_600_000}
 
 BASELINE_WINDOW_MS = 3 * 86_400_000        # +/-3 days around each event
-EVENT_EXCLUSION_MS = 6 * 3_600_000         # +/-6h around any real event
+
+# Baseline neighbourhood exclusion — DEFAULT 0 (disabled). See the module
+# docstring's "BASELINE EXCLUSION" note: any event-keyed exclusion of nearby
+# bars biases the baseline, so the honest matched-random baseline uses none.
+# Retained as a CLI knob purely to reproduce/diagnose the biased variant.
+DEFAULT_BASELINE_EXCLUSION_HOURS = 0.0
 
 # Pre-registered split (docs/backtest_preregistration.md — LOCKED, immutable).
 TRAIN_START = pd.Timestamp("2025-08-01 00:00:00", tz="UTC")
 HOLDOUT_START = pd.Timestamp("2026-04-01 00:00:00", tz="UTC")
+# Train halves — the pre-registration's "consistency across train sub-periods"
+# multiplicity control. Both halves live entirely inside TRAIN.
+TRAIN_HALF_SPLIT = pd.Timestamp("2025-12-01 00:00:00", tz="UTC")
+SUB_PERIODS = {
+    "half1": (TRAIN_START, TRAIN_HALF_SPLIT),
+    "half2": (TRAIN_HALF_SPLIT, HOLDOUT_START),
+}
 
 HOLDOUT_WARNING = """
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -166,7 +203,8 @@ def forward_return_arrays(times: np.ndarray, opens: np.ndarray,
 
 def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
                  period_end_exclusive: pd.Timestamp | None, min_vol: float,
-                 k_baseline: int, seed: int, max_entry_gap_ms: int):
+                 k_baseline: int, seed: int, max_entry_gap_ms: int,
+                 excl_ms: int = 0):
     """Full event-study pass for one coin. Returns a dict of light arrays
     (events + matched baseline returns) or None; frames are freed on return
     so peak memory stays one coin's worth."""
@@ -176,7 +214,10 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     df1h = load_tf(coin, "1h", period_end_exclusive)
     df4h = load_tf(coin, "4h", period_end_exclusive)
 
-    sig = signal_mod.compute(df5, df1h, df4h)
+    # Signals that compare a coin against a reference asset declare NEEDS_COIN
+    # so they can identify (and skip) the reference itself.
+    kw = {"coin": coin} if getattr(signal_mod, "NEEDS_COIN", False) else {}
+    sig = signal_mod.compute(df5, df1h, df4h, **kw)
     sig = sig.reindex(df5.index).fillna(False).to_numpy(dtype=bool)
 
     times = index_ms(df5.index)
@@ -207,23 +248,24 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
         return {"coin": coin, "n_sig_raw": n_sig_raw, "n_in_univ": n_in_univ,
                 "n_dropped_no_entry": n_dropped, "events": None}
 
-    # Baseline pool: in-universe, in-period, executable entry, and not within
-    # +/-6h of ANY bar where the signal fired on this coin (fired at all, even
-    # sub-universe — the widest exclusion, safest against contamination).
+    # Baseline pool: in-universe, in-period, executable entry. By default NO
+    # event-keyed neighbourhood exclusion — see the module docstring: excluding
+    # bars near events strips the pool of the run-up returns and fabricates
+    # edge. excl_ms > 0 reproduces that biased variant for diagnostics only.
     has_entry = np.zeros(n, dtype=bool)
     if n > 1:
         has_entry[:-1] = ((times[1:] - (times[:-1] + BAR_MS))
                           <= max_entry_gap_ms) & (opens[1:] > 0)
-    all_sig_times = times[sig]
     near_event = np.zeros(n, dtype=bool)
-    if len(all_sig_times):
+    all_sig_times = times[sig]
+    if excl_ms > 0 and len(all_sig_times):
         pos = np.searchsorted(all_sig_times, times)
         left_ok = pos > 0
         near_event[left_ok] |= (times[left_ok]
-                                - all_sig_times[pos[left_ok] - 1]) <= EVENT_EXCLUSION_MS
+                                - all_sig_times[pos[left_ok] - 1]) <= excl_ms
         right_ok = pos < len(all_sig_times)
         near_event[right_ok] |= (all_sig_times[np.clip(pos, 0, len(all_sig_times) - 1)][right_ok]
-                                 - times[right_ok]) <= EVENT_EXCLUSION_MS
+                                 - times[right_ok]) <= excl_ms
     pool_all = np.flatnonzero(in_univ & period & has_entry & ~near_event)
     pool_times = times[pool_all]
 
@@ -353,8 +395,11 @@ def build_summary(meta, diag, horizons, concentration) -> str:
     L.append(f"universe: rolling 24h quote-vol >= ${meta['args']['min_24h_vol']:,.0f} "
              f"(point-in-time) | entry: next-bar open, max gap "
              f"{meta['args']['max_entry_gap_min']}m | cost {meta['args']['round_trip_cost']:.4f} round-trip")
+    excl_h = meta["args"]["baseline_exclusion_hours"]
+    excl_s = ("no event-keyed exclusion (unbiased)" if excl_h <= 0
+              else f"*** BIASED: excl +/-{excl_h}h of any signal bar ***")
     L.append(f"baseline: K={meta['args']['k_baseline']} matched random in-universe bars/event, "
-             f"+/-3d same coin, excl +/-6h of any signal bar | seed {meta['args']['seed']}")
+             f"+/-3d same coin, {excl_s} | seed {meta['args']['seed']}")
     L.append("")
     L.append(f"coins with events: {diag['n_coins_with_events']}/{diag['n_coins_processed']} | "
              f"events: {diag['n_events_final']} "
@@ -405,8 +450,17 @@ def main(argv=None):
     ap.add_argument("--bootstrap-iters", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--max-entry-gap-min", type=int, default=15)
+    ap.add_argument("--baseline-exclusion-hours", type=float,
+                    default=DEFAULT_BASELINE_EXCLUSION_HOURS,
+                    help="DIAGNOSTIC ONLY: exclude baseline candidates within "
+                         "+/-N hours of any signal bar. Default 0 (off) — a "
+                         "non-zero value biases the baseline downward for "
+                         "up-move signals and fabricates edge; see module doc")
     ap.add_argument("--coins", nargs="*", default=None,
                     help="optional coin subset (default: all parquets)")
+    ap.add_argument("--sub-period", choices=sorted(SUB_PERIODS), default=None,
+                    help="restrict a TRAIN run to one pre-registered train half "
+                         "(half1=2025-08-01..2025-11-30, half2=2025-12-01..2026-03-31)")
     ap.add_argument("--holdout", action="store_true",
                     help="evaluate the HOLDOUT period (single-use!)")
     ap.add_argument("--i-understand-single-use", action="store_true")
@@ -415,9 +469,17 @@ def main(argv=None):
     if args.holdout or args.i_understand_single_use:
         if not (args.holdout and args.i_understand_single_use):
             ap.error("--holdout and --i-understand-single-use must be given together")
+        if args.sub_period:
+            ap.error("--sub-period applies to TRAIN only; the holdout is evaluated "
+                     "whole, once (docs/backtest_preregistration.md)")
         print(HOLDOUT_WARNING, file=sys.stderr)
         period_start, period_end_exclusive = HOLDOUT_START, None
         period_label = f"HOLDOUT {HOLDOUT_START.date()}..end-of-data (SINGLE USE)"
+    elif args.sub_period:
+        period_start, period_end_exclusive = SUB_PERIODS[args.sub_period]
+        period_label = (f"TRAIN/{args.sub_period} {period_start.date()}.."
+                        f"{(period_end_exclusive - pd.Timedelta(days=1)).date()} "
+                        f"(train sub-period, holdout untouched)")
     else:
         period_start, period_end_exclusive = TRAIN_START, HOLDOUT_START
         period_label = (f"TRAIN {TRAIN_START.date()}..2026-03-31 "
@@ -426,6 +488,12 @@ def main(argv=None):
     signal_mod = importlib.import_module(f"backtest.signals.{args.signal}")
     signal_name = getattr(signal_mod, "SIGNAL_NAME", args.signal)
     params = getattr(signal_mod, "PARAMS", {})
+    # Optional one-shot hook for signals needing cross-coin reference data
+    # (e.g. a BTC series): loaded once, under the SAME period truncation as
+    # every per-coin frame, so a train run never reads a holdout row.
+    if hasattr(signal_mod, "setup"):
+        signal_mod.setup(load_tf=load_tf, period_start=period_start,
+                         period_end_exclusive=period_end_exclusive)
 
     coins = (sorted(args.coins) if args.coins else
              sorted(p.stem for p in (DATA_ROOT / "5m").glob("*.parquet")))
@@ -433,6 +501,11 @@ def main(argv=None):
         sys.exit(f"no 5m parquets found under {DATA_ROOT / '5m'}")
 
     max_gap_ms = args.max_entry_gap_min * 60_000
+    excl_ms = int(args.baseline_exclusion_hours * 3_600_000)
+    if excl_ms > 0:
+        print("WARNING: --baseline-exclusion-hours > 0 biases the baseline "
+              "(fabricates edge for up-move signals). Diagnostic use only.",
+              file=sys.stderr)
 
     ev_coins: list[str] = []
     ev_times: list[int] = []
@@ -451,7 +524,7 @@ def main(argv=None):
             coin, signal_mod, period_start=period_start,
             period_end_exclusive=period_end_exclusive,
             min_vol=args.min_24h_vol, k_baseline=args.k_baseline,
-            seed=args.seed, max_entry_gap_ms=max_gap_ms)
+            seed=args.seed, max_entry_gap_ms=max_gap_ms, excl_ms=excl_ms)
         if res is None:
             continue
         diag["n_coins_processed"] += 1
@@ -480,7 +553,7 @@ def main(argv=None):
         if m:
             print(f"[{i + 1}/{len(coins)}] {coin}: events={m}", file=sys.stderr)
 
-    period_end_for_days = (HOLDOUT_START if period_end_exclusive is not None
+    period_end_for_days = (period_end_exclusive if period_end_exclusive is not None
                            else pd.Timestamp.now(tz="UTC"))
     period_days = max((period_end_for_days - period_start).total_seconds() / 86400, 1e-9)
     diag["events_per_day"] = diag["n_events_final"] / period_days
@@ -518,7 +591,10 @@ def main(argv=None):
     }
     summary = build_summary(meta, diag, horizons, concentration)
 
-    outdir = OUTPUT_ROOT / signal_name / run_ts
+    # Full-period runs keep the plain {run_timestamp} dir; sub-period runs are
+    # tagged so the six-run grid stays readable on disk.
+    outdir = OUTPUT_ROOT / signal_name / (
+        f"{run_ts}_{args.sub_period}" if args.sub_period else run_ts)
     outdir.mkdir(parents=True, exist_ok=True)
     results = {"meta": meta, "diag": diag, "horizons": horizons,
                "concentration": concentration,

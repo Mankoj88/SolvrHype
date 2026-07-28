@@ -5,6 +5,15 @@ Each module exposes:
     PARAMS: dict     (frozen; mirrors its source config, never re-tuned here)
     compute(df_5m, df_1h, df_4h) -> pd.Series[bool] on df_5m.index
 
+Optional, for signals needing more than one coin's own frames:
+    NEEDS_COIN = True    -> compute() is called with an extra `coin=` keyword,
+                            so a signal can identify/skip a reference asset.
+    setup(*, load_tf, period_start, period_end_exclusive)
+                         -> called ONCE before the coin loop. Load shared
+                            reference series here (e.g. BTC) using the passed
+                            `load_tf` with the passed `period_end_exclusive`,
+                            so a train run never reads a holdout row.
+
 compute() must be CAUSAL: the value at 5m bar t may use only bars whose data
 is fully known at t's close — 5m bars up to and including t, and 1h/4h bars
 CLOSED strictly before t's close (use event_study.join_higher_tf_asof; never
