@@ -129,3 +129,54 @@ Costs are reported at TWO scenarios per horizon:
 An MFE/MAE profile of the events (max favorable / adverse excursion within 6h of entry, percentiles
 25/50/75/90) is also produced. It is DESCRIPTIVE ONLY and may inform exit design only if the signal
 passes; it must not be used to select entries or to adjust this experiment's thresholds.
+
+---
+
+## Amendment 3 — 2026-07-28
+
+Made while the holdout is still sealed. Relaxes no holdout rule.
+
+### 3a. The holdout seal covers auxiliary datasets
+Explicit for the avoidance of doubt: the single-use holdout rule applies to EVERY dataset keyed by
+time, not only the candle data. Liquidation fills, order books, funding, or any future auxiliary
+source must not be downloaded, inspected, or aggregated for dates >= 2026-04-01 until a final
+candidate is being evaluated. Holding holdout-period data locally is itself a leak risk, because it
+can be consulted — deliberately or not — while exploring. backtest/download_liquidations.py enforces
+this: its end date is pinned to 2026-03-31 and dates in the holdout require an explicit
+--i-am-evaluating-the-holdout flag. As of this amendment NO holdout-period liquidation data has been
+downloaded.
+
+### 3b. Registration — Experiment 6: extreme_dip_liq (multiplicity budget: 6 of N)
+Registered BEFORE the experiment was run.
+
+A two-population separation test, not a new entry trigger. The dip condition is experiment 5's,
+copied verbatim and NOT re-tuned; the new variable partitions those same dips by whether forced
+selling accompanied them. The question is whether liquidation-driven dips mean-revert differently
+from ordinary dips.
+
+Signal module backtest/signals/extreme_dip_liq.py, 5m native. Dip condition identical to
+experiment 5 (PARAMS copied, not re-tuned):
+  r1h[t] = log(close[t] / close_at_or_before[t - 1h])
+  z[t]   = (r1h[t] - rolling_mean(r1h, 30d)) / rolling_std(r1h, 30d)   (30d/10d-min, time-based)
+  dip[t] = z[t] <= -3.0
+Partition variable:
+  liq_cond[t] = (long_liq_notional summed over the trailing 15m, absent bars filled ZERO)
+                >= 0.001 * rolling_24h_quote_volume[t]
+  Population A = dip AND liq_cond
+  Population B = dip AND NOT liq_cond
+Both populations are evaluated ONLY where liquidation-data coverage exists (2025-07-28 onward), so A
+and B are drawn from an identical candidate pool and differ only in the partition variable.
+
+Primary test: A-minus-B difference of mean forward returns at 1h and 6h, two-sample bootstrap CI95
+(2000 iterations, fixed seed). Secondary: A versus its own matched random baseline via the standard
+engine path. De-overlap 6h per coin; entry at the next 5m bar open; dual cost scenarios c1 = 0.0009
+and c2 = 0.0015 as in experiment 5.
+
+  POWER GATE: post-dedup n_A >= 200 on full train, else UNDERPOWERED (one re-registration allowed
+  lowering the liq threshold to 0.0005, nothing else changed).
+  PASS = A-minus-B > 0 with CI95 excluding 0 at 1h or 6h, AND A's own raw diff vs baseline > 0 with
+  CI95 excluding 0 at that horizon, AND A net at c2 (0.15%) > 0, AND same-sign A-minus-B in both
+  train halves.
+  MECHANISM-FALSIFIED = A-minus-B CI95 excludes 0 on the NEGATIVE side, or both A and B negative vs
+  baseline: logged as the liquidation-bounce mechanism failing in this market.
+  FAIL = anything else. No re-tuning after results.

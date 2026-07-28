@@ -290,10 +290,24 @@ Three independent mechanisms, all present:
    `all/` file for the same date show all 4 row groups contain *both* True and
    False, so predicate pushdown on this column would skip nothing — another
    reason to use the dedicated prefix rather than filter `all/`.
-3. **`liquidation_method`** (`'market'` for all 2,962 rows) and
-   **`liquidation_mark_px`** (the mark price that triggered it) give method and
-   trigger level. Single-day sample, so other `liquidation_method` values may
-   exist on other dates — do not assume it is constant.
+3. **`liquidation_method`** and **`liquidation_mark_px`** (the mark price that
+   triggered it) give method and trigger level.
+
+> **CORRECTION (2026-07-28, from the full 2025-07-28..2026-03-31 download).**
+> The single-day sample above was NOT representative, exactly as the caveat
+> warned. Over 3,725,687 fills the real value sets are:
+>
+> | `liquidation_method` | fills | `direction` values |
+> |---|---|---|
+> | `market` | 3,667,247 | `Close Long` (2,813,881), `Close Short` (853,366) |
+> | `backstop` | 58,440 | `Liquidated Cross Long` (44,555), `Liquidated Isolated Long` (10,927), `Liquidated Isolated Short` (2,544), `Liquidated Cross Short` (414) |
+>
+> The counts match exactly, so `Liquidated *` ⇔ backstop and `Close *` ⇔ market.
+> **Six `direction` values, not two.** All six name the side of the liquidated
+> position, so long/short classification is still clean — but code that tests
+> `direction == 'Close Long'` silently drops every backstop liquidation. See
+> `LONG_DIRECTIONS`/`SHORT_DIRECTIONS` in `backtest/aggregate_liquidations.py`,
+> which asserts membership so an unseen value aborts the build.
 
 **Direction is recoverable**, which matters more than the flag itself:
 `direction` is `Close Long` / `Close Short`, i.e. whether a *long* or a *short*

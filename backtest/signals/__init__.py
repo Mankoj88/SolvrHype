@@ -13,6 +13,12 @@ Optional:
                             24h/48h/72h. Universe membership still comes from
                             5m volume, taken as of the native bar's close.
 
+    NEEDS_VARIANT = True -> compute() is called with an extra `variant=`
+                            keyword carrying --signal-variant. Used by
+                            partition tests, where one module defines two
+                            populations drawn from an identical candidate pool
+                            and differing only in the partition variable.
+
 Optional, for signals needing more than one coin's own frames:
     NEEDS_COIN = True    -> compute() is called with an extra `coin=` keyword,
                             so a signal can identify/skip a reference asset.

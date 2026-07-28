@@ -288,7 +288,7 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
                  excl_ms: int = 0, tf: str = "5m", dedup_ms: int = 0,
                  baseline_window_ms: int = BASELINE_WINDOW_MS,
                  horizon_order: list[str] | None = None,
-                 mfe_mae_window_ms: int = 0):
+                 mfe_mae_window_ms: int = 0, variant: str | None = None):
     """Full event-study pass for one coin. Returns a dict of light arrays
     (events + matched baseline returns) or None; frames are freed on return
     so peak memory stays one coin's worth.
@@ -311,6 +311,8 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     # Signals that compare a coin against a reference asset declare NEEDS_COIN
     # so they can identify (and skip) the reference itself.
     kw = {"coin": coin} if getattr(signal_mod, "NEEDS_COIN", False) else {}
+    if getattr(signal_mod, "NEEDS_VARIANT", False):
+        kw["variant"] = variant
     sig = signal_mod.compute(df5, df1h, df4h, **kw)
     sig = sig.reindex(native.index).fillna(False).to_numpy(dtype=bool)
 
@@ -505,7 +507,8 @@ def fmt_pct(x: float) -> str:
 def build_summary(meta, diag, horizons, concentration, excursions=None) -> str:
     a = meta["args"]
     L = []
-    L.append(f"EVENT STUDY — {meta['signal']}  [{meta['timeframe']}-native]")
+    var = f"  variant={a['signal_variant']}" if a.get("signal_variant") else ""
+    L.append(f"EVENT STUDY — {meta['signal']}  [{meta['timeframe']}-native]{var}")
     L.append(f"run {meta['run_timestamp']}  commit {meta['git_commit'][:12]}  "
              f"period {meta['period_label']}")
     L.append(f"universe: rolling 24h quote-vol >= ${a['min_24h_vol']:,.0f} "
@@ -607,6 +610,10 @@ def main(argv=None):
                     help="per-coin de-overlap: after an accepted event, "
                          "suppress further events on that coin for N hours, "
                          "keeping the FIRST of each cluster. Default 0 (off)")
+    ap.add_argument("--signal-variant", default=None,
+                    help="passed to signals declaring NEEDS_VARIANT (e.g. the "
+                         "A/B populations of a partition test); also tags the "
+                         "output directory")
     ap.add_argument("--extra-cost", type=float, nargs="*", default=None,
                     help="additional round-trip cost scenarios to report "
                          "alongside --round-trip-cost (e.g. a fee-only floor)")
@@ -709,7 +716,8 @@ def main(argv=None):
             min_vol=args.min_24h_vol, k_baseline=args.k_baseline,
             seed=args.seed, max_entry_gap_ms=max_gap_ms, excl_ms=excl_ms,
             tf=tf, dedup_ms=dedup_ms, baseline_window_ms=baseline_window_ms,
-            horizon_order=horizon_order, mfe_mae_window_ms=mfe_mae_window_ms)
+            horizon_order=horizon_order, mfe_mae_window_ms=mfe_mae_window_ms,
+            variant=args.signal_variant)
         if res is None:
             continue
         diag["n_coins_processed"] += 1
@@ -800,8 +808,8 @@ def main(argv=None):
 
     # Full-period runs keep the plain {run_timestamp} dir; sub-period runs are
     # tagged so the six-run grid stays readable on disk.
-    outdir = OUTPUT_ROOT / signal_name / (
-        f"{run_ts}_{args.sub_period}" if args.sub_period else run_ts)
+    tag = "".join(f"_{t}" for t in (args.signal_variant, args.sub_period) if t)
+    outdir = OUTPUT_ROOT / signal_name / (run_ts + tag)
     outdir.mkdir(parents=True, exist_ok=True)
     results = {"meta": meta, "diag": diag, "horizons": horizons,
                "concentration": concentration, "excursions": excursions,

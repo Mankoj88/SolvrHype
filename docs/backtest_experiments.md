@@ -365,6 +365,142 @@ rather than offering a rescue.
 
 ---
 
+## Experiment 6 — `extreme_dip_liq` (multiplicity budget: 6 of N)
+
+**Registered before running** — `docs/backtest_preregistration.md` amendment 3b
+and verbatim in `backtest/signals/extreme_dip_liq.py`:
+
+> POWER GATE: post-dedup n_A >= 200 on full train, else UNDERPOWERED (one
+> re-registration allowed lowering the liq threshold to 0.0005, nothing else
+> changed).
+> PASS = A-minus-B > 0 with CI95 excluding 0 at 1h or 6h, AND A's own raw diff
+> vs baseline > 0 with CI95 excluding 0 at that horizon, AND A net at c2
+> (0.15%) > 0, AND same-sign A-minus-B in both train halves.
+> MECHANISM-FALSIFIED = A-minus-B CI95 excludes 0 on the NEGATIVE side, or both
+> A and B negative vs baseline: logged as the liquidation-bounce mechanism
+> failing in this market.
+> FAIL = anything else. No re-tuning after results.
+
+This is a **two-population separation test**, not a new entry trigger. The dip
+condition is experiment 5's, copied verbatim and not re-tuned; the new variable
+partitions those same dips by whether forced selling accompanied them:
+
+- `liq_cond[t]` = trailing-15m `long_liq_notional` (absent bars **filled zero**)
+  ≥ 0.001 × `rolling_24h_quote_volume[t]`
+- **Population A** = dip AND liq_cond — the dip came with a liquidation cascade
+- **Population B** = dip AND NOT liq_cond — an ordinary dip
+
+Both are drawn from an identical candidate pool (only where liquidation
+coverage exists), so they differ **only** in the partition variable.
+
+Reproduce: `python -m backtest.event_study --signal extreme_dip_liq --signal-variant A|B --dedup-hours 6 --extra-cost 0.0009 [--sub-period half1|half2]`
+then `python -m backtest.compare_populations <run_A> <run_B>`
+
+**Engine controls re-run first** (amendment 1b — this experiment added the
+`NEEDS_VARIANT` mechanism). Both nulls reproduce exactly: `null_random`
+−0.0036/−0.0064/+0.0062%, `null_random_4h` −0.0361/−0.0692/−0.0121%.
+
+**Partition verified before scoring.** A and B are disjoint, exhaustive, and
+reconstruct experiment 5's dip set exactly (BTC 833 dips = 379 A + 454 B;
+same for SUI and XPL). A and B therefore differ *only* in the partition
+variable, which is what makes A−B interpretable.
+
+**Event counts.** Full train: n_A = 2,352, n_B = 7,762 post-dedup.
+**POWER GATE: passed** (2,352 ≥ 200) — the z-relaxation escape hatch does not
+apply.
+
+### Primary test: A minus B
+
+| period | horizon | mean_A | mean_B | A−B | CI95(A−B) |
+|---|---|---|---|---|---|
+| full train | 15m | +0.1013% | +0.1202% | −0.0189% | [−0.3889, +0.3247] |
+| full train | **1h** | +0.6369% | +0.1821% | **+0.4548%** | **[+0.1467, +0.7677]** |
+| full train | **6h** | −1.0034% | −0.2584% | **−0.7450%** | **[−1.3122, −0.1445]** |
+| half1 | 1h | +0.8681% | +0.3853% | +0.4828% | [−0.0656, +1.0480] |
+| half2 | 1h | +0.3857% | −0.0019% | +0.3876% | [+0.1915, +0.5820] |
+| half1 | 6h | −1.8764% | −0.2861% | −1.5903% | [−2.6750, −0.5333] |
+| half2 | 6h | −0.0444% | −0.2322% | +0.1878% | [−0.1137, +0.5010] |
+
+### Secondary: A vs its own matched baseline
+
+| period | horizon | A raw diff | CI95 | A net @ c1 | A net @ c2 |
+|---|---|---|---|---|---|
+| full train | 1h | +0.7061% | [+0.4198, +1.0133] | +0.6161% | +0.5561% |
+| full train | 6h | −0.6029% | [−1.1901, −0.0796] | −0.6929% | −0.7529% |
+
+B vs baseline at 1h: +0.2115% [+0.1321, +0.2920]; at 6h −0.0807% [−0.2403, +0.0829].
+
+### Verdict: PASS at 1h **and** MECHANISM-FALSIFIED at 6h — registration is ambiguous
+
+Both labels are literally triggered, at different horizons:
+
+- **At 1h every PASS condition holds.** A−B > 0 with CI95 excluding 0 (+0.4548%);
+  A's own raw diff > 0 with CI95 excluding 0 (+0.7061%); A net at c2 > 0
+  (+0.5561%); A−B same-signed (positive) in both halves.
+- **At 6h both MECHANISM-FALSIFIED conditions hold.** A−B CI95 excludes 0 on
+  the negative side (−0.7450%), *and* both A (−0.6029%) and B (−0.0807%) are
+  negative vs baseline.
+
+The registration says PASS is horizon-specific ("at 1h **or** 6h … at that same
+horizon") but does not say what happens when one horizon passes and another
+falsifies. **That is a defect in the pre-registration I wrote, and it is
+recorded here rather than resolved in whichever direction flatters the
+result.** No overall label is claimed and no final candidate is declared.
+
+The coherent economic reading — offered as interpretation, not as a scored
+outcome — is that the liquidation-bounce mechanism is **real but short-lived
+and then reverses**: forced selling overshoots and snaps back within an hour,
+but a liquidation cascade also marks genuinely distressed assets that keep
+falling over six. An entry keyed on this would live or die on a tight exit,
+which is precisely the parameter this experiment did not register.
+
+### Audits — the sanity flag fired, so the result was audited before being reported
+
+The engine's own "strong positives are bugs until proven otherwise" flag fired
+on A at 1h. Three checks:
+
+1. **Alignment / zero-fill.** The known BTC cascade (2025-10-10 21:15 UTC,
+   $1.363B long) lands on exactly its own bar after the join, with no shift.
+   Zero NaNs after `join_liq_onto`; 93.3% of BTC bars are zero-filled, matching
+   the expected sparsity. The peak bin is **excluded** from the *previous*
+   bar's trailing window — no future leak.
+2. **Causality stress.** Recomputing the partition using only **strictly-prior**
+   liquidation bins (bin *t* excluded entirely) does not weaken the effect —
+   A−B at 1h goes from +1.2237% to **+1.6329%** (undeduped basis). A
+   same-bar leak would have destroyed the effect; instead it strengthens.
+   This rules out the leak the flag warns about.
+3. **De-overlap robustness.** With `--dedup-hours 0` the effect survives and is
+   larger (A−B at 1h = +1.2237% undeduped vs +0.4548% deduped), so the result
+   is not an artifact of the de-overlap rule. The deduped figure is the
+   conservative one and is what the verdict uses.
+
+**Multiplicity.** Under Bonferroni for six experiments (α = 0.05/6, a 99.17%
+interval) the results split: the 1h positive **survives** ([+0.0511, +0.8612],
+still excluding 0) while the 6h negative **does not** ([−1.5034, +0.0041],
+including 0). Experiment 6 registered cross-sub-period consistency rather than
+Bonferroni, so this is context and not a scoring change — but it is worth
+knowing that the falsification signal is the weaker of the two.
+
+**Honest weaknesses.** half1's 1h A−B CI straddles zero ([−0.0656, +1.0480]);
+only the sign condition is met there, not significance. And the 1h/6h sign
+conflict means any deployment reading rests entirely on an unregistered exit
+rule.
+
+### Reconciliation with experiment 5
+
+Experiment 5 scored the *same* dip set and reported a **negative** 1h diff
+(−0.1240%), while here both A (+0.71%) and B (+0.21%) are positive. This is not
+a contradiction: de-overlap is applied *within* each population here versus
+across the combined set there, yielding 10,116 events instead of 8,204. On an
+undeduped basis the whole dip population has a positive 1h mean (+0.35%), so
+the 6h de-overlap — which keeps the FIRST dip of each cluster — is what makes
+experiment 5's figure negative. Later-in-cascade dips bounce; first dips do
+not. Both experiments are internally correct; the sensitivity of the *mean* to
+which cluster member survives is a direct consequence of experiment 5's fat
+left tail, and is itself a caution about the stability of any of these means.
+
+---
+
 ## Combined verdict table
 
 Signs are of the **net-of-cost diff**; where the raw diff sign differs across
@@ -380,6 +516,7 @@ Experiments 1–3 are 5m-native (horizons 15m/1h/6h); experiment 4 is 4h-native
 | `rel_strength_btc` (exp 3) | −0.2034% (1h) | −0.4646% (6h) | − | − | 1547.70 | **FAIL** |
 | `trend_pullback_4h` (exp 4) | −1.9404% (48h) | −2.4813% (72h) | − | − | 8.10 | **FAIL** |
 | `extreme_dip_5m` (exp 5) | −0.2740% (1h) | −0.5220% (6h) | − | − (1h +0.007%, CI∋0) | 33.76 | **FAIL** |
+| `extreme_dip_liq` (exp 6, A−B) | **+0.3048%** (1h) | −0.8950% (6h) | + (1h) | + (1h) | n_A 2,352 | **PASS @1h / FALSIFIED @6h** |
 
 Criterion detail:
 
@@ -404,6 +541,7 @@ No candidate is declared. The holdout stays sealed.
 | 3 | `rel_strength_btc` | FAIL |
 | 4 | `trend_pullback_4h` | FAIL (power gate passed: 1,969 ≥ 300) |
 | 5 | `extreme_dip_5m` | FAIL (power gate passed: 8,204 ≥ 300) |
+| 6 | `extreme_dip_liq` | PASS @1h **and** MECHANISM-FALSIFIED @6h — registration ambiguous, no overall label claimed, **no final candidate declared** |
 
 Five ideas tested on train, zero survivors, holdout untouched. Per the
 pre-registration's multiplicity rule, any future PASS must clear either a
@@ -426,3 +564,11 @@ with a fat left tail (median MAE −2.28% against median MFE +1.97%, mean MAE
 −5.49%). Any future hypothesis in this space should probably be framed around
 a bounded-loss payoff rather than raw forward return — but framing it is a
 registration, not a re-score of this experiment.
+
+**Experiment 6 is the first crack in that pattern**, and it is a conditioning
+result rather than a new trigger: the same dips separate sharply once you know
+whether forced selling accompanied them (+0.45% at 1h between populations,
+surviving a Bonferroni correction for all six experiments). It also inverts by
+6h. Nothing here is deployable and no candidate is declared; what it changes is
+where the next registration should look — at the *exit*, which every experiment
+so far has left unregistered.
