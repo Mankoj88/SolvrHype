@@ -30,6 +30,10 @@ backtest/data_local/
 # Event-study run outputs (results.json/summary.txt per run)
 backtest/output/
 
+# Reservoir S3 feasibility probe outputs (keep FINDINGS.md)
+analysis/reservoir_probe/*
+!analysis/reservoir_probe/FINDINGS.md
+
 # Logs
 logs/
 *.log
