@@ -25,7 +25,7 @@ class TestEntryToTp1ToBreakeven:
 
 
 # -----------------------------------------------------------------------------
-# INT6 — Entry → TP1 → TP2 → record_profit (full lifecycle)
+# INT6 — Entry → TP1 → TP2 → full close (full lifecycle)
 # -----------------------------------------------------------------------------
 class TestFullTpLifecycle:
     def test_full_lifecycle_correct_pnl(
@@ -40,17 +40,16 @@ class TestFullTpLifecycle:
 
 
 # -----------------------------------------------------------------------------
-# INT7 — Entry → SL → close + log loss + withdraw NOT incremented
+# INT7 — Entry → SL → close + log loss
 # -----------------------------------------------------------------------------
 class TestEntryToSlLoss:
-    def test_sl_loss_not_credited_to_withdraw(
+    def test_sl_loss_logged(
         self, mock_hl_exchange, isolated_db, monkeypatch, tmp_path
     ):
         # 1. Enter @ 100
         # 2. Tick to 95 (SL) → position closed
         # 3. trade row has negative pnl
-        # 4. WithdrawManager.cumulative_profit_pending unchanged
-        pytest.skip("Wire SL flow + withdraw isolation")
+        pytest.skip("Wire SL flow + loss logging")
 
 
 # -----------------------------------------------------------------------------

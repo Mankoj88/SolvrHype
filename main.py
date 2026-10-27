@@ -20,7 +20,6 @@ from strategy.spot_strategy import SpotStrategy
 from strategy.universe import UniverseFetcher
 from execution.order_manager import OrderManager
 from execution.allocation_manager import AllocationManager
-from execution.withdraw_manager import WithdrawManager
 from execution.wallet import WalletReader
 from monitoring.trade_logger import init_db, log_daily_snapshot, get_daily_stats
 from monitoring.health import HealthMonitor, start_health_server
@@ -69,7 +68,6 @@ class Solvira:
         # Pass order_manager so pool usage is DERIVED from live open positions
         # (no separate reservation state to leak — see AllocationManager.pool_used).
         self.allocation_manager = AllocationManager(self.info, self.order_manager)
-        self.withdraw_manager = WithdrawManager()
         self.wallet = WalletReader(
             info=self.info, exchange=self.order_manager.exchange,
             account=HYPERLIQUID_ACCOUNT,
@@ -229,8 +227,6 @@ class Solvira:
                             self.health.open_positions_count += 1
                             self.health.last_signal_time = time.time()
 
-                    if self.withdraw_manager.should_withdraw():
-                        self.withdraw_manager.execute_withdraw()
                     self.health.on_success()
 
                 cycle_counter += 1
@@ -280,9 +276,6 @@ class Solvira:
             # Unified account: perp_equity = total equity (spot+perp merged)
             stats["capital"] = bal.perp_equity
             stats["balance"] = bal.to_dict()
-            stats["pending_withdraw"] = self.withdraw_manager.state.get(
-                "cumulative_profit_pending", 0
-            )
             notify_daily_summary(stats)
         except Exception as e:
             logger.exception(f"Daily summary failed: {e}")
@@ -303,7 +296,7 @@ class Solvira:
                 open_positions_value_usd=self.order_manager.get_open_positions_value_usd(
                     self.get_current_prices(list(self.order_manager.positions.keys()))
                 ),
-                cumulative_usdt_wallet=self.withdraw_manager.state.get("cumulative_profit_pending", 0),
+                cumulative_usdt_wallet=None,  # auto-withdraw removed; no pending figure
                 daily_pnl_usd=stats["pnl_usd"],
                 daily_trades_count=stats["total_trades"],
             )

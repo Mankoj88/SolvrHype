@@ -45,11 +45,10 @@ def trades_db(tmp_path, monkeypatch):
 
 @pytest.fixture
 def no_side_effects(monkeypatch):
-    """Neutralise the close-path side effects (tax log, health, withdraw) so the
+    """Neutralise the close-path side effects (tax log, health) so the
     test only exercises the trade_logger write."""
     monkeypatch.setattr("monitoring.tax_logger.log_taxable_event", MagicMock())
     monkeypatch.setattr("monitoring.health.HealthMonitor", MagicMock())
-    monkeypatch.setattr("execution.withdraw_manager.WithdrawManager", MagicMock())
 
 
 @pytest.fixture

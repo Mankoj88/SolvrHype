@@ -193,18 +193,6 @@ class TestMaxHoldTimeout:
 
 
 # -----------------------------------------------------------------------------
-# O9 — 🔴 Bug #6 regression — partial vs full close hook
-# -----------------------------------------------------------------------------
-class TestBug06PartialVsFullClose:
-    pytestmark = pytest.mark.regression
-
-    def test_partial_close_doesnt_trigger_withdraw(self):
-        # _on_position_close_partial should not call WithdrawManager.record_profit
-        # for full P&L (only partial sold size)
-        pytest.skip("Wire _on_position_close_partial vs _full")
-
-
-# -----------------------------------------------------------------------------
 # O10 — State persistence round-trip
 # -----------------------------------------------------------------------------
 class TestStateRoundTrip:

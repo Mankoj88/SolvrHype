@@ -1108,7 +1108,6 @@ class OrderManager:
                                     exit_reason: str, size_sold: float):
         from monitoring.trade_logger import log_trade
         from monitoring.tax_logger import log_taxable_event
-        from execution.withdraw_manager import WithdrawManager
 
         pos = self.positions.get(asset)
         if not pos:
@@ -1160,14 +1159,11 @@ class OrderManager:
             "trade_partial_close", asset, size_usd,
             pnl_usd=pnl_usd, notes=f"reason={exit_reason} sold={size_sold}",
         )
-        if pnl_usd > 0:
-            WithdrawManager().record_profit(pnl_usd)
 
     def _on_position_close_full(self, asset: str, exit_price: float, exit_reason: str):
         from monitoring.trade_logger import log_trade
         from monitoring.tax_logger import log_taxable_event
         from monitoring.health import HealthMonitor
-        from execution.withdraw_manager import WithdrawManager
 
         pos = self.positions.get(asset)
         if not pos:
@@ -1227,8 +1223,6 @@ class OrderManager:
             pnl_usd=pnl_usd, notes=f"reason={exit_reason}",
         )
         HealthMonitor().on_trade_close(pnl_usd, INITIAL_CAPITAL_USD)
-        if pnl_usd > 0:
-            WithdrawManager().record_profit(pnl_usd)
 
     def get_open_positions_value_usd(self, current_prices: dict[str, float]) -> float:
         total = 0

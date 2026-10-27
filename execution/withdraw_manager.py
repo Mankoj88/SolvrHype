@@ -1,4 +1,6 @@
 """
+DEPRECATED — not called by the live bot. Hyperliquid withdrawals must be signed by the master wallet; the bot only holds an API wallet.
+
 Withdraw manager — VERIFIED untuk web3.py 7.x (raw_transaction snake_case).
 
 Pipeline:
