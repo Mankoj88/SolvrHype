@@ -748,13 +748,126 @@ or after 2026-04-01 would be opened. The re-run confirms 243 day-files, last day
 
 ---
 
+## Experiment 7 — `breakout_retest_4h` (multiplicity budget: 8 of N)
+
+**Registered before any computation** — in `docs/backtest_preregistration.md`
+amendment 7 (the operator called it "amendment 6", but amendment 6 already
+registers experiment 8 and the document is append-only; experiment 8 took
+budget slot 7, so this is slot 8). The full definition, the implementation
+choices left open by the operator's text, and the thresholds are fixed there
+and repeated in the module docstring of `backtest/signals/breakout_retest_4h.py`.
+
+> RATIONALE (verbatim): experiment 2 tested a bare 24h-high breakout and
+> FAILED. This hypothesis adds two structural elements never tested: (a) the
+> level must have a prior history of >=2 bounces, (b) entry occurs on the
+> retest of the broken level, not on the break itself. Parameter values are
+> taken from the source material, not tuned.
+
+PARAMS `{level_lookback_days: 30, zone_tol_atr: 0.3, min_touches: 2,
+vol_sma: 20, retest_window_bars: 12, min_history_days: 35}`. 4h native,
+entry at the next 4h bar's open, horizons **24h/48h**, baseline K=20 same
+coin ±7d, de-overlap 48h, costs c1 = 0.0009 / c2 = 0.0015, decision CI
+clustered by UTC-hour (2000 iters, seed 42).
+
+> POWER GATE: post-dedup n >= 300 on full train, else UNDERPOWERED (one
+> re-registration allowed relaxing min_touches to 1, nothing else).
+> PASS = at 24h OR 48h: net diff at c2 > 0 with clustered CI95 of the net
+> diff excluding 0, AND raw diff > 0 in both train halves at that horizon.
+> FAIL = anything else. No re-tuning, no post-hoc sign-flipping.
+
+The zone_tol × retest_window sensitivity grid is **descriptive only and must
+not be used to select a passing cell**; only the locked cell (0.3, 12) is
+scored.
+
+Reproduce:
+`python -m backtest.event_study --signal breakout_retest_4h --dedup-hours 48 --extra-cost 0.0009 --dump-baseline [--sub-period half1|half2]`,
+then `python -m backtest.exp7_score`.
+
+Run 2026-11-03, engine unchanged (no shared code touched), report in
+`backtest/output/exp7_report.txt`.
+
+**Null control first (amendment 1b).** `null_random_4h` under this exact
+configuration (`--dedup-hours 48`), 4,315 events, scored by the same
+hour-clustered bootstrap:
+
+| horizon | diff | CI95 hour-clustered | CI95 iid (ref) | straddles 0? |
+|---|---|---|---|---|
+| 24h | −0.0152% | [−0.2965, +0.2660] | [−0.2056, +0.1605] | ✓ |
+| 48h | −0.0788% | [−0.4548, +0.3032] | [−0.3329, +0.1611] | ✓ |
+
+The engine measures no edge where none exists in this configuration.
+
+**Event counts.** Full train: fired 7,211 → 4,491 in-universe → 4,481
+executable → **2,843 post-dedup**, 11.70/day, 195 coins, top-5 share 6.5%
+(half1 1,307, half2 1,537). **POWER GATE: passed** (2,843 ≥ 300), so this is
+a genuine FAIL, not UNDERPOWERED, and the min_touches = 1 fallback does
+**not** apply.
+
+| horizon | event | baseline | raw diff | CI95 hour-clustered (decision) | net @c1 | net @c2 | half1 | half2 |
+|---|---|---|---|---|---|---|---|---|
+| 24h | −0.6661% | −0.3538% | −0.2680% | [−0.6360, +0.0996] | −0.3580% | −0.4180% | −0.3755% | −0.1922% |
+| 48h | −1.3875% | −0.7435% | −0.5820% | [−1.0405, −0.0999] | −0.6720% | −0.7320% | −0.6684% | −0.5176% |
+
+Descriptive intervals for the raw diff (no decision weight): iid 24h
+[−0.5218, −0.0261], 48h [−0.8880, −0.2651]; UTC-day-clustered 24h
+[−0.8131, +0.2156], 48h [−1.2490, +0.0937] (931 hour / 209 day clusters).
+The day-clustered interval is ~1.3× wider than the hour-clustered one, as the
+registration anticipated; it does not change the reading.
+
+**Verdict: FAIL.** Neither condition holds at either horizon: the net-of-c2
+diff is −0.42% (24h) and −0.73% (48h), its clustered CI lies wholly below
+zero, and the raw diff is negative in both halves at both horizons. At 48h
+the signal *underperforms* a matched random entry with the hour-clustered CI
+excluding zero on the negative side. Requiring a defended level and waiting
+for the retest did not rescue the breakout of experiment 2 — it lands in the
+same place as every other long trigger tested so far. As always, a fade or
+short variant would be a NEW hypothesis with its own registration and budget
+slot; it is not licensed by this result.
+
+**Descriptive only** (log returns from entry, 4h-bar resolution; not used for
+any decision):
+
+| | mean | p25 | p50 | p75 | p90 |
+|---|---|---|---|---|---|
+| MFE 24h | +4.75% | +1.21% | +2.81% | +5.96% | +11.10% |
+| MAE 24h | −5.04% | −6.14% | −3.34% | −1.53% | −0.60% |
+| MFE 48h | +6.28% | +1.59% | +3.90% | +7.78% | +14.57% |
+| MAE 48h | −7.48% | −9.03% | −5.07% | −2.21% | −0.89% |
+| entry → zone_low (structural SL) | +2.54% | +1.21% | +1.87% | +3.10% | +4.82% |
+
+The structural stop sits a median 1.87% under entry, while the median 24h MAE
+is −3.34% — most setups would trade through the zone within a day. This is
+recorded for completeness only; per the registration the stop distance was
+to inform R:R design **only if the signal passed**, and it did not.
+
+**Sensitivity grid — DESCRIPTIVE ONLY. It was not and may not be used to
+select a passing cell; only the locked cell (0.3, 12) is scored.**
+
+| zone_tol_atr | retest_window | n | 24h diff | 24h CI hour | 48h diff | 48h CI hour |
+|---|---|---|---|---|---|---|
+| 0.2 | 8 | 2,733 | −0.1764% | [−0.5606, +0.1960] | −0.4487% | [−0.9101, +0.0214] |
+| 0.2 | 12 | 2,793 | −0.1519% | [−0.5311, +0.2145] | −0.4352% | [−0.9079, +0.0218] |
+| 0.2 | 20 | 2,872 | −0.1612% | [−0.5392, +0.1982] | −0.4672% | [−0.9279, −0.0014] |
+| 0.3 | 8 | 2,766 | −0.2998% | [−0.6828, +0.0834] | −0.6374% | [−1.1103, −0.1557] |
+| **0.3** | **12** | **2,843** | **−0.2680%** | **[−0.6360, +0.0996]** | **−0.5820%** | **[−1.0405, −0.0999]** |
+| 0.3 | 20 | 2,915 | −0.2145% | [−0.5745, +0.1312] | −0.5204% | [−0.9920, −0.0753] |
+| 0.5 | 8 | 2,787 | −0.1857% | [−0.5569, +0.1931] | −0.5211% | [−1.0312, −0.0510] |
+| 0.5 | 12 | 2,862 | −0.2124% | [−0.5765, +0.1440] | −0.5204% | [−1.0076, −0.0697] |
+| 0.5 | 20 | 2,947 | −0.2135% | [−0.5459, +0.1303] | −0.5288% | [−0.9732, −0.0854] |
+
+All nine cells are negative at both horizons; no cell is anywhere near the
++0.15% net-of-cost bar. The failure is not an artifact of the locked values.
+
+---
+
 ## Combined verdict table
 
 Signs are of the **net-of-cost diff**; where the raw diff sign differs across
 halves that is called out, since criterion (b) is about the effect itself.
 
 Experiments 1–3 are 5m-native (horizons 15m/1h/6h); experiment 4 is 4h-native
-(horizons 24h/48h/72h), so its columns report the 48h/72h pair.
+(horizons 24h/48h/72h), so its columns report the 48h/72h pair; experiment 7 is
+4h-native with registered horizons 24h/48h, reported as that pair.
 
 | signal | full-train net diff (short) | full-train net diff (long) | half1 sign | half2 sign | events/day | verdict |
 |---|---|---|---|---|---|---|
@@ -764,6 +877,7 @@ Experiments 1–3 are 5m-native (horizons 15m/1h/6h); experiment 4 is 4h-native
 | `trend_pullback_4h` (exp 4) | −1.9404% (48h) | −2.4813% (72h) | − | − | 8.10 | **FAIL** |
 | `extreme_dip_5m` (exp 5) | −0.2740% (1h) | −0.5220% (6h) | − | − (1h +0.007%, CI∋0) | 33.76 | **FAIL** |
 | `extreme_dip_liq` (exp 6, A−B) | +0.3048% (1h) | −0.8950% (6h) | + (1h) | + (1h) | n_A 2,352 | **FAIL** (amendment-4 addendum; nothing survives clustering) |
+| `breakout_retest_4h` (exp 7) | −0.4180% (24h) | −0.7320% (48h) | − | − | 11.70 | **FAIL** (hour-clustered CI; null control ~0) |
 
 Criterion detail:
 
@@ -773,6 +887,7 @@ Criterion detail:
 | `rel_strength_btc` | ✗ | ✓ (consistently negative) | ✓ 1547.7/day |
 | `trend_pullback_4h` | ✗ (−1.94% / −2.48%) | ✓ (consistently negative) | ✓ 1,969 ≥ 300 post-dedup |
 | `extreme_dip_5m` | ✗ (raw diff negative before costs) | ✗ (half1 −0.25%, half2 +0.007% CI∋0 @1h) | ✓ 8,204 ≥ 300 post-dedup |
+| `breakout_retest_4h` | ✗ (48h CI wholly negative) | ✗ (raw diff negative in both halves) | ✓ 2,843 ≥ 300 post-dedup |
 
 No candidate is declared. The holdout stays sealed.
 
@@ -789,6 +904,8 @@ No candidate is declared. The holdout stays sealed.
 | 4 | `trend_pullback_4h` | FAIL (power gate passed: 1,969 ≥ 300) |
 | 5 | `extreme_dip_5m` | FAIL (power gate passed: 8,204 ≥ 300) |
 | 6 | `extreme_dip_liq` | **FAIL** — triggered PASS@1h and FALSIFIED@6h under iid inference; amendment-4 resolution rule FAILED condition (a), so the 6h MECHANISM-FALSIFIED record stands |
+| 7 | `legacy_dipbuy_loose` (exp 8) | registered in amendment 6; result recorded with its own commit |
+| 8 | `breakout_retest_4h` (exp 7) | **FAIL** (power gate passed: 2,843 ≥ 300; all 9 descriptive grid cells negative) |
 
 Six ideas tested on train, zero survivors, holdout untouched. Per the
 pre-registration's multiplicity rule, any future PASS must clear either a

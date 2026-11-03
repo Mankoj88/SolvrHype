@@ -377,3 +377,115 @@ from its existing --dump-baseline run. That comparison is DESCRIPTIVE ONLY; expe
 A PASS makes experiment 8 ELIGIBLE for nomination as the single holdout candidate; it does not
 nominate it. Nomination, consuming the single-use holdout, and any live change remain separate,
 explicit human decisions.
+
+---
+
+## Amendment 7 — 2026-11-03
+
+Made while the holdout is still sealed. Relaxes no holdout rule. TRAIN only. No holdout data of any
+kind — candles or auxiliary — has been read, and this amendment authorises none.
+
+### 7a. Registration — Experiment 7: breakout_retest_4h (multiplicity budget: 8 of N)
+Registered BEFORE any computation. Written to this file before the signal module existed and before
+any run of any kind on this hypothesis.
+
+Numbering, stated so the record cannot be misread: the operator's instruction named this
+"amendment 6" and "budget: experiment 7". Amendment 6 already exists (it registered experiment 8,
+legacy_dipbuy_loose, at budget slot 7), and this document is append-only, so this registration is
+amendment 7. The experiment keeps the operator's name "experiment 7"; it is the 8th budgeted signal
+hypothesis (slots 2–7 are experiments 2, 3, 4, 5, 6 and 8; calibration, null controls and the
+amendment-5 execution study consume no slots).
+
+RATIONALE (operator's text, recorded verbatim): experiment 2 tested a bare 24h-high breakout and
+FAILED. This hypothesis adds two structural elements never tested: (a) the level must have a prior
+history of >=2 bounces, (b) entry occurs on the retest of the broken level, not on the break itself.
+Parameter values are taken from the source material, not tuned.
+
+Signal module backtest/signals/breakout_retest_4h.py, TIMEFRAME = "4h".
+PARAMS (locked, not tuned after seeing results):
+  level_lookback_days: 30, zone_tol_atr: 0.3, min_touches: 2,
+  vol_sma: 20, retest_window_bars: 12, min_history_days: 35
+
+Definition, all on CLOSED 4h bars:
+  1. Candidate resistance levels = swing highs over the trailing 30 days (a bar j whose high strictly
+     exceeds the highs of the 2 bars either side).
+  2. Cluster candidates whose prices are within zone_tol = 0.3 * ATR(14, 4h) into one zone; zone
+     price = mean of members.
+  3. A zone is VALID iff it has >= 2 touches, where a touch = a bar whose high enters the zone and
+     whose close stays below it. Touches must be >= 3 bars apart.
+  4. BREAK at bar t: close[t] > zone_high AND volume[t] > SMA20(volume)[t-1].
+  5. RETEST within the next 12 bars: a bar u whose low enters the zone AND whose close is back above
+     zone_high. First qualifying u only.
+  6. SIGNAL True at u. Entry = open of bar u+1 (engine convention). If price closes below zone_low
+     before a valid retest, the setup is dead (no signal).
+
+Implementation choices the operator's text leaves open, FIXED HERE before any computation (they are
+part of the registered definition and may not be changed after results):
+  - Causality: the zones tested for a break at bar t are built from information known at the CLOSE
+    of bar t-1. A swing high at j is confirmed only once bar j+2 has closed, so candidates are swing
+    highs with j+2 <= t-1 and open_time[j] >= open_time[t] - 30d. Touches are counted on bars inside
+    the same trailing 30-day window, up to and including t-1.
+  - ATR(14): true range with the previous close, Wilder smoothing (ewm alpha=1/14, adjust=False);
+    the value at t-1 sets zone_tol for zones tested at t. SMA20(volume): simple mean of the 20 bars
+    t-20..t-1. Both are standard bar-count indicators; the 30-day lookback, 35-day history
+    requirement, touch spacing and retest window are time-based (below) because thin coins have gaps.
+  - Clustering: candidate prices sorted ascending; a cluster is opened by its lowest member and
+    takes every following price within zone_tol of that anchor; the next price beyond it opens a
+    new cluster. So every zone's members span <= zone_tol.
+  - Zone bounds: zone_low = P - zone_tol/2, zone_high = P + zone_tol/2, P = mean of members.
+  - Touch: high >= zone_low AND close < zone_low. "Touches >= 3 bars apart" = greedy in time order,
+    a touch is counted only if its open time is >= 12h (3 x 4h) after the last counted touch.
+  - Break must be a CROSSING: close[t-1] <= zone_high AND close[t] > zone_high, plus the volume
+    condition. If more than one valid zone is crossed at t, the HIGHEST zone is the setup's level.
+  - Retest scan: bars u with open_time in (open_time[t], open_time[t] + 12 x 4h], in order. At each
+    bar: if close < zone_low the setup is dead; else if low <= zone_high AND close > zone_high the
+    signal fires at u and the setup ends; else continue. The zone is frozen at the break.
+  - History: a break at t is eligible only if open_time[t] - (coin's first 4h bar) >= 35 days.
+  - Setups are independent; overlapping setups may each fire. The engine's 48h de-overlap handles
+    the resulting clustering.
+
+MEASUREMENT
+  python -m backtest.event_study --signal breakout_retest_4h --dedup-hours 48 --extra-cost 0.0009
+      --dump-baseline [--sub-period half1|half2]
+  Entry at the open of the next 4h bar; registered horizons 24h and 48h (the engine's 4h mode also
+  computes 72h; that column is NOT registered, is excluded from the report and carries no weight).
+  Baseline K=20 matched random in-universe 4h bars of the same coin within +/-7 days, no event-keyed
+  exclusion (amendment 1a). De-overlap 48h per coin, first event kept. Universe = point-in-time
+  rolling-24h quote volume >= $500k. Costs c1 = 0.0009, c2 = 0.0015 round trip. Seed 42.
+  Scoring by backtest/exp7_score.py, committed with the results.
+
+INFERENCE (standing rule 4c-bis, registered before the first run): decision CI95 = block bootstrap
+of the mean paired diff (event return minus the mean of that event's matched baseline draws),
+resampling whole UTC-hours of the signal bar across coins, 2000 iterations, seed 42. On a 4h grid
+every signal bar opens on the 4h lattice, so each cluster is one 4h bar across all coins. The iid
+CI95 is reported for comparison only. Known limitation, disclosed in advance: 24h/48h forward
+windows of events in neighbouring 4h bars overlap, which hourly clusters do not capture, so the
+decision interval may be somewhat too narrow (biasing toward PASS). A CI clustered by UTC DAY is
+therefore also reported — DESCRIPTIVE ONLY, no decision weight.
+
+NULL CONTROL (amendment 1b): null_random_4h is re-run under this experiment's configuration
+(--dedup-hours 48, same other flags) and scored by the same clustered method at 24h/48h. It must
+straddle 0 at both. If it does not, no exp-7 result may be reported as a verdict. No shared engine
+code is changed by this experiment; if any were, the control would be re-run after the change.
+
+DESCRIPTIVE ONLY (no decision weight): MFE/MAE percentiles (25/50/75/90) within 24h and 48h of
+entry; distance from entry to zone_low, (entry - zone_low) / entry in %, i.e. the structural
+stop-loss distance — to be used for R:R design ONLY IF the signal passes.
+
+  POWER GATE: post-dedup n >= 300 on full train, else UNDERPOWERED (one re-registration allowed
+  relaxing min_touches to 1, nothing else changed).
+  PASS = at 24h OR 48h, all at the SAME horizon:
+    (i)  net diff at c2 (raw paired diff - 0.0015) > 0, with the clustered CI95 of that net diff
+         excluding 0 — i.e. clustered CI95 lower bound of the raw diff > 0.0015;
+    (ii) raw diff > 0 in BOTH train halves (half1 2025-08-01..2025-11-30, half2
+         2025-12-01..2026-03-31), each from its own --sub-period run.
+  FAIL = anything else. No re-tuning, no post-hoc sign-flipping, no substitution of the iid or
+  day-clustered interval for the hour-clustered one.
+
+PARAMETER-SENSITIVITY GRID — DESCRIPTIVE ONLY: zone_tol_atr in {0.2, 0.3, 0.5} x retest_window_bars
+in {8, 12, 20}, full train, everything else locked. It MUST NOT be used to select a passing cell;
+only the locked cell (0.3, 12) is scored by the decision rule, and the log says so.
+
+A PASS makes experiment 7 ELIGIBLE for nomination as the single holdout candidate; it does not
+nominate it. Nomination, consuming the single-use holdout, and any live change remain separate,
+explicit human decisions.
