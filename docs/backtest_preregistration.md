@@ -489,3 +489,116 @@ only the locked cell (0.3, 12) is scored by the decision rule, and the log says 
 A PASS makes experiment 7 ELIGIBLE for nomination as the single holdout candidate; it does not
 nominate it. Nomination, consuming the single-use holdout, and any live change remain separate,
 explicit human decisions.
+
+---
+
+## Amendment 8 — 2026-11-04
+
+Made while the holdout is still sealed. Relaxes no holdout rule. TRAIN only. No holdout data of any
+kind — candles or auxiliary — has been read, and this amendment authorises none.
+
+### 8a. Registration — Experiment 9: ema_cross_15m (multiplicity budget: 9 of N)
+Registered BEFORE any computation: written before the 15m aggregates, the engine change, the signal
+module or any run existed.
+
+Numbering, stated so the record cannot be misread: amendments 1–7 exist, so this is amendment 8.
+Experiments 1–8 exist (experiment 8 = legacy_dipbuy_loose, amendment 6, budget slot 7; experiment
+7 = breakout_retest_4h, amendment 7, budget slot 8), so this is experiment 9 and the 9th budgeted
+signal hypothesis: slots 2–6 are experiments 2–6, slot 7 is experiment 8, slot 8 is experiment 7,
+slot 9 is this one. Calibration (experiment 1), null controls and the amendment-5 execution study
+consume no slots. For the record: experiment 8 was RUN on 2026-10-27 (backtest/output/
+exp8_report.txt) and its verdict is FAIL — at 1h and 6h the clustered CI95 of the raw diff includes
+0 and the net-of-c2 diff is negative (−0.1273% / −0.0430%).
+
+#### Part 1 — 15m aggregates (new timeframe)
+backtest/data_local/agg/15m/{coin}.parquet is DERIVED from the existing 5m aggregates: 5m bins are
+grouped by their floored 15m timestamp; open = first, high = max, low = min, close = last,
+volume / volume_quote / trade_count = sum. Empty bins are not emitted (no forward-fill); same data
+contract as the other timeframes (time-indexed with gaps; window logic time-based). Same file names
+as the 5m files. Seal: 15m bars are derived ONLY for bins opening before 2026-04-01 00:00 UTC; the
+holdout part can be derived later, mechanically, by the same script, if and when a candidate is
+evaluated. Validation stats are reported for the train window only.
+VALIDATION: one sample train day (2025-10-10) is rebuilt directly from the 1s raws into 15m bars
+and compared with the 5m-derived bars, all perp coins: same bin set, OHLC and trade_count
+identical, volumes identical. Any mismatch is reported, not patched. Floating-point summation order
+differs between the two paths (1s→15m vs 1s→5m→15m), so a volume difference of the order of 1 ulp
+is possible; it is reported as a count with the max relative difference, not hidden.
+Also reported per timeframe (5m/15m/1h/4h, train window): coin count, row count, date range, OHLC
+violations, duplicate timestamps — the last two must be zero.
+
+#### Part 2 — engine support for TIMEFRAME = "15m"
+The existing TIMEFRAME mechanism (5m, 4h) is generalised to accept "15m":
+  - events on CLOSED 15m bars; entry = open of the NEXT 15m bar, which must open within 45 minutes
+    of the signal bar's close (3 bar-widths, the same tolerance in bars as the 5m mode), else the
+    event is dropped as unexecutable;
+  - 15m horizon set = {1h, 6h};
+  - universe membership = rolling 24h quote volume from 5m data, taken from the last 5m bar closing
+    at or before the 15m bar's close (point-in-time; the existing coarser-than-5m mapping);
+  - baseline: K = 20 matched random in-universe executable 15m bars, same coin, within +/-3 days,
+    no event-keyed exclusion (amendment 1a);
+  - signals declaring TIMEFRAME = "15m" receive the coin's 15m frame as an extra `df_15m` keyword.
+The 5m and 4h code paths must be behaviour-neutral.
+AMENDMENT 1b: this changes shared code, so BEFORE the real signal is run:
+  (1) null_random (5m, default flags) and null_random_4h (--dedup-hours 72) are re-run and must
+      reproduce their recorded numbers exactly (34,186 events, diffs −0.0036/−0.0064/+0.0062%;
+      3,772 events, diffs −0.0361/−0.0692/−0.0121%, identical CIs);
+  (2) a new 15m-native null control, null_random_15m (fires at uniformly random closed 15m bars with
+      probability 0.04, fixed a priori before any computation; per-coin RNG keyed by (seed, coin)),
+      is run under this experiment's exact flags (--dedup-hours 6 etc.) and must have an
+      hour-clustered CI95 straddling 0 at 1h AND 6h. If it does not, no exp-9 result may be
+      reported as a verdict.
+
+#### Part 3 — signal backtest/signals/ema_cross_15m.py
+TIMEFRAME = "15m". PARAMS (locked, taken from the user's spec, not tuned):
+  {ema_fast: 5, ema_slow: 20, min_history_bars: 60}
+On closed 15m bars: ema_f = EMA(close, 5), ema_s = EMA(close, 20), both pandas
+ewm(span=..., adjust=False), computed over the coin's existing 15m bars in order (gaps are skipped,
+not filled; EMA is a bar-count indicator).
+TRUE at bar t iff ema_f[t] > ema_s[t] AND ema_f[t-1] <= ema_s[t-1] (fresh bullish cross on the
+closed bar) AND the coin is in-universe at t (engine-applied).
+min_history_bars: t is eligible only if it is at least the 60th 15m bar of the coin's series
+(positional index >= 59), so both EMAs have warmed up.
+No other conditions — no SAR, no volume filter beyond the universe rule, no trend gate. Parabolic
+SAR is part of the exit design and is deliberately NOT part of this entry test.
+De-overlap: 6h per coin, first event of each cluster kept (matching the max horizon).
+
+#### Part 4 — measurement
+  python -m backtest.event_study --signal ema_cross_15m --dedup-hours 6 --extra-cost 0.0009
+      --dump-baseline [--sub-period half1|half2]
+Horizons 1h and 6h. Costs c1 = 0.0009, c2 = 0.0015 round trip. Seed 42.
+INFERENCE (standing rule 4c-bis, registered before the first run): decision CI95 = block bootstrap
+of the mean paired diff (event return minus the mean of that event's matched baseline draws),
+resampling whole UTC-hours of the signal bar across coins, 2000 iterations, seed 42. The iid CI95 is
+reported FOR COMPARISON ONLY. Known limitation, disclosed in advance: 6h forward windows of events in
+neighbouring UTC hours overlap, which hourly clusters do not capture, so the 6h interval may be
+somewhat too narrow (biasing toward PASS); a UTC-DAY-clustered CI is therefore also reported —
+DESCRIPTIVE ONLY, no decision weight. Full train and both halves (half1 2025-08-01..2025-11-30,
+half2 2025-12-01..2026-03-31), each half from its own --sub-period run.
+Reported: raw signal-bar count, in-universe count, executable count BEFORE de-overlap, post-dedup
+count, and events/day both before and after de-overlap.
+Scoring by backtest/exp9_score.py, committed with the results.
+
+DESCRIPTIVE ONLY (never used for scoring; the log must say so):
+  (a) MFE/MAE percentiles (25/50/75/90) within 6h of entry, from 5m bars (log returns from entry).
+  (b) Path statistics for the user's intended geometry, walked on 5m bars from the entry bar
+      (entry = the 15m next-bar open) through the last 5m bar closing at or before entry + 6h:
+      for TP = +1.75% and TP = +2.5% (each with SL = −1%, simple returns from entry), the share of
+      events that touch TP before SL, SL before TP, and neither within 6h. A 5m bar touching BOTH
+      levels cannot be ordered at that resolution; it is counted as SL-first (conservative) and the
+      number of such ambiguous events is reported.
+  (c) Concentration: share of events in the top-10 UTC-hours (distinct clustered hours, as in
+      amendment 4b(c)); top-5 coins' share of events.
+
+PRE-REGISTERED THRESHOLDS (verbatim from the operator):
+  POWER GATE: post-dedup n >= 300 on full train, else UNDERPOWERED.
+  PASS = net diff vs matched baseline > 0 at c2, with cluster-robust CI95 excluding 0, at 1h OR 6h,
+  AND same-sign raw diff in both train halves at that horizon.
+  FAIL = anything else. No re-tuning of EMA periods, no post-hoc horizon or metric switching, no
+  inversion of a failed result.
+Operationalised exactly as experiment 7 did: at horizon h, (i) raw paired diff − 0.0015 > 0 AND the
+hour-clustered CI95 lower bound of the raw diff > 0.0015 (so the CI95 of the net diff excludes 0),
+and (ii) raw diff > 0 in BOTH halves (the same sign as the passing full-train diff).
+
+A PASS makes experiment 9 ELIGIBLE for nomination as the single holdout candidate; it does not
+nominate it. Nomination, consuming the single-use holdout, and any live change remain separate,
+explicit human decisions. Holdout (2026-04-01 onward) untouched.

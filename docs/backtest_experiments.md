@@ -860,12 +860,133 @@ All nine cells are negative at both horizons; no cell is anywhere near the
 
 ---
 
+## Experiment 9 — `ema_cross_15m` (multiplicity budget: 9 of N)
+
+**Registered before any computation** — in `docs/backtest_preregistration.md`
+amendment 8 (written before the 15m aggregates, the engine change, the signal
+module or any run existed). Numbering: amendment 8 is the next free amendment;
+experiments 1–8 exist, so this is experiment 9, budget slot 9 (slot 7 =
+experiment 8, slot 8 = experiment 7). The full definition and thresholds are
+fixed there and repeated in `backtest/signals/ema_cross_15m.py`.
+
+PARAMS `{ema_fast: 5, ema_slow: 20, min_history_bars: 60}` (locked, from the
+operator's spec). 15m native (new engine mode): True at closed 15m bar t iff
+EMA5 crosses above EMA20 on that bar (ema_f[t] > ema_s[t], ema_f[t-1] <=
+ema_s[t-1]), coin in-universe. No SAR, no volume filter, no trend gate — SAR is
+part of the exit design and is deliberately not tested here. Entry at the next
+15m bar's open, horizons **1h/6h**, baseline K=20 same coin ±3d, de-overlap 6h,
+costs c1 = 0.0009 / c2 = 0.0015, decision CI clustered by UTC-hour (2000 iters,
+seed 42).
+
+> POWER GATE: post-dedup n >= 300 on full train, else UNDERPOWERED.
+> PASS = net diff vs matched baseline > 0 at c2, with cluster-robust CI95
+> excluding 0, at 1h OR 6h, AND same-sign raw diff in both train halves at
+> that horizon.
+> FAIL = anything else. No re-tuning of EMA periods, no post-hoc horizon or
+> metric switching, no inversion of a failed result.
+
+MFE/MAE, TP/SL path statistics and concentration are **descriptive only and
+never used for scoring.**
+
+Reproduce:
+`python -m backtest.aggregate_15m` (15m bars + validation), then
+`python -m backtest.event_study --signal ema_cross_15m --dedup-hours 6 --extra-cost 0.0009 --dump-baseline [--sub-period half1|half2]`,
+then `python -m backtest.exp9_score`. Run 2026-11-04 from the working tree on top
+of 38ee369 (the engine change is part of this experiment's commit). Report in
+`backtest/output/exp9_report.txt`.
+
+**Part 1: 15m aggregates.** Built from the 5m aggregates for **train dates only**
+(bars opening before 2026-04-01). The 5m files on disk extend into the holdout,
+so this keeps any new holdout-period aggregation out, in the spirit of
+amendment 3a. Validation is in `backtest/data_local/validation_15m.txt`:
+
+- Sample day 2025-10-10, all 182 perp coins, 17,372 15m bins rebuilt directly
+  from the 1s raws: bin sets identical, OHLC identical, trade_count identical.
+  Volumes: **5,784 volume/volume_quote values are not bit-identical**, with a
+  max relative difference of 3.5e-16 (≈1–2 ulp). The two paths add the same
+  numbers in a different order (1s→15m vs 1s→5m→15m), so this is float
+  rounding, not a data mismatch. It is reported here as found.
+- Per timeframe, train window only (the holdout is not summarised):
+
+| tf | coins | rows | range | OHLC violations | duplicate ts |
+|---|---|---|---|---|---|
+| 5m | 201 | 12,479,727 | 2025-07-31 00:00 .. 2026-03-31 23:55 | 0 | 0 |
+| 15m | 201 | 4,241,444 | 2025-07-31 00:00 .. 2026-03-31 23:45 | 0 | 0 |
+| 1h | 201 | 1,069,736 | 2025-07-31 00:00 .. 2026-03-31 23:00 | 0 | 0 |
+| 4h | 201 | 267,978 | 2025-07-31 00:00 .. 2026-03-31 20:00 | 0 | 0 |
+
+**Part 2: engine controls (amendment 1b; 15m mode = shared code change).**
+- `null_random` (5m, default flags) re-run: 34,186 events, diffs
+  −0.0036/−0.0064/+0.0062%, CIs identical to the recorded run → **exact**.
+- `null_random_4h` (`--dedup-hours 72`) re-run: 3,772 events, diffs
+  −0.0361/−0.0692/−0.0121%, CIs identical → **exact**.
+- `null_random_15m` (new; p = 0.04, exp-9 flags), 47,669 post-dedup events:
+
+| horizon | diff | CI95 hour-clustered | CI95 day (ref) | CI95 iid (ref) | straddles 0? |
+|---|---|---|---|---|---|
+| 1h | +0.0057% | [−0.0247, +0.0325] | [−0.0221, +0.0326] | [−0.0081, +0.0198] | ✓ |
+| 6h | +0.0114% | [−0.0526, +0.0789] | [−0.1295, +0.1453] | [−0.0211, +0.0430] | ✓ |
+
+The 5m and 4h paths are unchanged, and the 15m mode shows no edge on a
+random signal.
+
+**Event counts.** Full train (243 days): signal fired 135,296 (556.8/day) →
+in-universe 71,741 (295.2/day) → executable **before de-overlap 71,731
+(295.2/day)** → **post-dedup 45,578 (187.56/day)**. The 6h de-overlap removed
+36.5%. 197 coins. Half1 41,233 → 26,072; half2 30,498 → 19,506. **POWER GATE:
+passed.**
+
+| horizon | event | baseline | raw diff | CI95 hour-clustered (decision) | net @c1 | net @c2 | half1 | half2 |
+|---|---|---|---|---|---|---|---|---|
+| 1h | −0.0504% | −0.0266% | −0.0237% | [−0.0557, +0.0095] | −0.1137% | −0.1737% | −0.0284% | −0.0195% |
+| 6h | −0.1644% | −0.1649% | +0.0005% | [−0.0932, +0.0982] | −0.0895% | −0.1495% | +0.0231% | −0.0401% |
+
+Net-of-c2 clustered CI95: 1h [−0.2057, −0.1405], 6h [−0.2432, −0.0518], both
+wholly below zero. Descriptive intervals for the raw diff (no decision weight):
+iid 1h [−0.0368, −0.0111], 6h [−0.0296, +0.0305]; day-clustered 1h
+[−0.0597, +0.0112], 6h [−0.1458, +0.1539] (5,251 hour / 243 day clusters).
+
+**Verdict: FAIL.** At both horizons the net-of-c2 diff is negative, with its
+clustered CI wholly below zero. The halves agree in sign at 1h (both negative)
+and disagree at 6h. A fresh 15m EMA(5/20) bullish cross is, at 6h,
+indistinguishable from a random entry in the same coin and week (+0.0005%).
+At 1h it is slightly worse than random. Either way it sits about 0.15% short
+of costs. Per the registration, no EMA re-tuning, horizon switching or
+inversion follows from this.
+
+**DESCRIPTIVE ONLY: never used for scoring.**
+
+(a) Excursions within 6h of entry (log returns, 5m bars):
+
+| | mean | p25 | p50 | p75 | p90 |
+|---|---|---|---|---|---|
+| MFE 6h | +2.11% | +0.52% | +1.30% | +2.63% | +4.73% |
+| MAE 6h | −2.23% | −2.93% | −1.53% | −0.68% | −0.25% |
+
+(b) Path geometry (5m walk from the 15m next-bar open, SL −1%; a 5m bar
+touching both levels counts as SL-first):
+
+| geometry | TP before SL | SL before TP | neither within 6h | same-bar ambiguous |
+|---|---|---|---|---|
+| +1.75% / −1% | 27.1% | 57.3% | 15.7% | 58 |
+| +2.5% / −1% | 17.8% | 60.7% | 21.5% | 34 |
+
+For reference only: before costs, +1.75/−1 breaks even at a 36.4% hit rate
+among resolved trades, and +2.5/−1 at 28.6%. The observed rates among resolved
+trades are 32.1% and 22.7%.
+
+(c) Concentration: the top-10 UTC-hours hold 1.9% of events (largest hour:
+107 events, 2025-10-17 11:00). The top-5 coins hold 5.3% (ETH, HYPE, LTC, BTC,
+TAO). The signal is diffuse, not cascade-driven.
+
+---
+
 ## Combined verdict table
 
 Signs are of the **net-of-cost diff**; where the raw diff sign differs across
 halves that is called out, since criterion (b) is about the effect itself.
 
-Experiments 1–3 are 5m-native (horizons 15m/1h/6h); experiment 4 is 4h-native
+Experiment 9 is 15m-native with horizons 1h/6h. Experiments 1–3 are 5m-native (horizons 15m/1h/6h); experiment 4 is 4h-native
 (horizons 24h/48h/72h), so its columns report the 48h/72h pair; experiment 7 is
 4h-native with registered horizons 24h/48h, reported as that pair.
 
@@ -878,6 +999,7 @@ Experiments 1–3 are 5m-native (horizons 15m/1h/6h); experiment 4 is 4h-native
 | `extreme_dip_5m` (exp 5) | −0.2740% (1h) | −0.5220% (6h) | − | − (1h +0.007%, CI∋0) | 33.76 | **FAIL** |
 | `extreme_dip_liq` (exp 6, A−B) | +0.3048% (1h) | −0.8950% (6h) | + (1h) | + (1h) | n_A 2,352 | **FAIL** (amendment-4 addendum; nothing survives clustering) |
 | `breakout_retest_4h` (exp 7) | −0.4180% (24h) | −0.7320% (48h) | − | − | 11.70 | **FAIL** (hour-clustered CI; null control ~0) |
+| `ema_cross_15m` (exp 9) | −0.1737% (1h) | −0.1495% (6h) | − | − | 187.56 | **FAIL** (hour-clustered CI; all three nulls ok) |
 
 Criterion detail:
 
@@ -888,6 +1010,7 @@ Criterion detail:
 | `trend_pullback_4h` | ✗ (−1.94% / −2.48%) | ✓ (consistently negative) | ✓ 1,969 ≥ 300 post-dedup |
 | `extreme_dip_5m` | ✗ (raw diff negative before costs) | ✗ (half1 −0.25%, half2 +0.007% CI∋0 @1h) | ✓ 8,204 ≥ 300 post-dedup |
 | `breakout_retest_4h` | ✗ (48h CI wholly negative) | ✗ (raw diff negative in both halves) | ✓ 2,843 ≥ 300 post-dedup |
+| `ema_cross_15m` | ✗ (net@c2 CI wholly negative at 1h and 6h) | ✗ (1h both −; 6h +0.023% / −0.040%) | ✓ 45,578 ≥ 300 post-dedup |
 
 No candidate is declared. The holdout stays sealed.
 
@@ -898,14 +1021,15 @@ No candidate is declared. The holdout stays sealed.
 | # | signal | status |
 |---|---|---|
 | — | `legacy_dipbuy` | calibration, not budgeted — FAIL (no net-of-cost edge) |
-| — | `null_random`, `null_random_4h` | engine controls, not budgeted — both read ~0 |
+| — | `null_random`, `null_random_4h`, `null_random_15m` | engine controls, not budgeted — all read ~0 |
 | 2 | `breakout_24h` | FAIL |
 | 3 | `rel_strength_btc` | FAIL |
 | 4 | `trend_pullback_4h` | FAIL (power gate passed: 1,969 ≥ 300) |
 | 5 | `extreme_dip_5m` | FAIL (power gate passed: 8,204 ≥ 300) |
 | 6 | `extreme_dip_liq` | **FAIL** — triggered PASS@1h and FALSIFIED@6h under iid inference; amendment-4 resolution rule FAILED condition (a), so the 6h MECHANISM-FALSIFIED record stands |
-| 7 | `legacy_dipbuy_loose` (exp 8) | registered in amendment 6; result recorded with its own commit |
+| 7 | `legacy_dipbuy_loose` (exp 8) | **FAIL**, run 2026-10-27 (`backtest/output/exp8_report.txt`): clustered CI includes 0 and net@c2 < 0 at 1h/6h. Full write-up not yet in this log |
 | 8 | `breakout_retest_4h` (exp 7) | **FAIL** (power gate passed: 2,843 ≥ 300; all 9 descriptive grid cells negative) |
+| 9 | `ema_cross_15m` (exp 9) | **FAIL** (power gate passed: 45,578 ≥ 300; engine controls incl. new 15m null ~0) |
 
 Six ideas tested on train, zero survivors, holdout untouched. Per the
 pre-registration's multiplicity rule, any future PASS must clear either a

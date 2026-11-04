@@ -12,6 +12,10 @@ Optional:
                             4h bar's open, and the horizon set becomes
                             24h/48h/72h. Universe membership still comes from
                             5m volume, taken as of the native bar's close.
+    TIMEFRAME = "15m"    -> same, on 15m bars (agg/15m, derived from 5m by
+                            backtest/aggregate_15m.py); horizons 1h/6h, entry
+                            gap 45m, baseline +/-3d. compute() additionally
+                            receives `df_15m=` and returns on df_15m.index.
 
     NEEDS_VARIANT = True -> compute() is called with an extra `variant=`
                             keyword carrying --signal-variant. Used by

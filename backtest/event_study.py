@@ -4,7 +4,7 @@ Measures whether a candidate entry signal predicts forward returns by
 comparing signal events against a matched random-entry baseline (same coin,
 +/-3 days), on point-in-time universe membership.
 
-Data: backtest/data_local/agg/{5m,1h,4h}/{coin}.parquet — closed OHLCV bars,
+Data: backtest/data_local/agg/{5m,15m,1h,4h}/{coin}.parquet — closed OHLCV bars,
 `timestamp` = bar OPEN time (UTC). Gaps are possible for thin coins, so every
 window/horizon here is TIME-based, never row-based.
 
@@ -77,13 +77,14 @@ DATA_ROOT = Path(__file__).resolve().parent / "data_local" / "agg"
 OUTPUT_ROOT = Path(__file__).resolve().parent / "output"
 
 BAR_MS = 300_000
-TF_MS = {"5m": 300_000, "1h": 3_600_000, "4h": 14_400_000}
+TF_MS = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}
 
 # A signal declares its native TIMEFRAME; events, entries and forward returns
 # are all measured on that grid. Each timeframe carries its own horizon set —
 # 15m/1h/6h is meaningless on 4h bars, where one bar IS 4h.
 HORIZON_SETS = {
     "5m": ["15m", "1h", "6h"],
+    "15m": ["1h", "6h"],          # amendment 8a
     "4h": ["24h", "48h", "72h"],
 }
 HORIZONS_MS = {
@@ -92,10 +93,11 @@ HORIZONS_MS = {
 }
 # Default entry-gap tolerance per native timeframe: how late the entry bar may
 # open after the signal bar closes before the event is dropped as unexecutable.
-DEFAULT_ENTRY_GAP_MIN = {"5m": 15, "4h": 240}
+# 15m: 45 min = 3 bar-widths, the same tolerance in bars as 5m (amendment 8a).
+DEFAULT_ENTRY_GAP_MIN = {"5m": 15, "15m": 45, "4h": 240}
 # Default matched-baseline half-window. 4h bars are ~48x sparser than 5m, so a
 # +/-3d window would hold too few candidates to draw K=20 without replacement.
-DEFAULT_BASELINE_WINDOW_DAYS = {"5m": 3, "4h": 7}
+DEFAULT_BASELINE_WINDOW_DAYS = {"5m": 3, "15m": 3, "4h": 7}
 # Backwards-compatible alias (5m default) — experiments 1-3 were run with this.
 BASELINE_WINDOW_MS = 3 * 86_400_000
 
@@ -303,8 +305,9 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
         return None
     df1h = load_tf(coin, "1h", period_end_exclusive)
     df4h = load_tf(coin, "4h", period_end_exclusive)
+    df15 = load_tf(coin, "15m", period_end_exclusive) if tf == "15m" else None
 
-    native = df5 if tf == "5m" else (df4h if tf == "4h" else None)
+    native = {"5m": df5, "15m": df15, "4h": df4h}.get(tf)
     if native is None or len(native) < 10:
         return None
 
@@ -313,6 +316,8 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     kw = {"coin": coin} if getattr(signal_mod, "NEEDS_COIN", False) else {}
     if getattr(signal_mod, "NEEDS_VARIANT", False):
         kw["variant"] = variant
+    if tf == "15m":
+        kw["df_15m"] = df15
     sig = signal_mod.compute(df5, df1h, df4h, **kw)
     sig = sig.reindex(native.index).fillna(False).to_numpy(dtype=bool)
 
@@ -616,7 +621,7 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--max-entry-gap-min", type=int, default=None,
                     help="entry bar must open within N minutes of the signal "
-                         "bar's close (default: per timeframe, 5m=15, 4h=240)")
+                         "bar's close (default: per timeframe, 5m=15, 15m=45, 4h=240)")
     ap.add_argument("--dedup-hours", type=float, default=0.0,
                     help="per-coin de-overlap: after an accepted event, "
                          "suppress further events on that coin for N hours, "
@@ -638,7 +643,7 @@ def main(argv=None):
     ap.add_argument("--mfe-mae-hours", type=float, default=6.0)
     ap.add_argument("--baseline-window-days", type=float, default=None,
                     help="matched-baseline half-window in days (default: per "
-                         "timeframe, 5m=3, 4h=7 — 4h bars are sparser)")
+                         "timeframe, 5m=3, 15m=3, 4h=7 — 4h bars are sparser)")
     ap.add_argument("--baseline-exclusion-hours", type=float,
                     default=DEFAULT_BASELINE_EXCLUSION_HOURS,
                     help="DIAGNOSTIC ONLY: exclude baseline candidates within "
