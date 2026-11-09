@@ -1073,3 +1073,259 @@ M × H / (2W) at each decision horizon is set against that experiment's margin t
   - legacy mode unchanged;
   - every module declares D;
   - the exact bias equals a brute-force average on synthetic data.
+
+---
+
+## Amendment 11 — 2026-11-09
+
+Made while the holdout is still sealed. Relaxes no holdout rule. TRAIN only: no holdout-period data of
+any kind is read, and every loader cuts at 2026-04-01 at read time. It nominates nothing. Written at
+2026-11-09 16:56 UTC, before any code, placebo run or measurement of the design it specifies. It was
+written after the legacy results of experiments 4, 7 and 10, amendment 10's failed gate and its 10g
+check were known. The operator specified it, reviewed a draft, and settled its open choices before
+this text was appended.
+
+### 11a. Reasons
+- Within the same coin, removing the look-back overlap means drawing the baseline at least D + H
+  before the event (and at least H after; D + H on both sides when mirrored). Amendment 10 showed
+  that in this train window that distance alone fabricates a bias larger than the one it removes:
+  −0.27% at 72h for random 1h longs with D = 0 even on full-length bands, against −0.07% for legacy
+  on the same events. That does not prove no same-coin design could work; it is why this amendment
+  leaves that family.
+- 10g's correction M × H / (2W) is not reliable at 24–72h, for three reasons:
+  (i) M's reference, the pool's mean trailing move, overlaps the event's own run-in. That shrinks M
+      by the factor (1 − m/(2W)), with m = min(D, W): 1/6 when m = 24h and W = 3d, 1/2 when D ≥ W.
+      This holds whatever the run-in's shape inside the m window, and at every horizon; the 10g
+      erratum in the experiments log restates 10g with it. Separately, when the trigger's dependence
+      on the past runs beyond the declared D (D < W), M over D misses part of the reachable run-in.
+      That understates the correction and affects only descriptive uses (10g, 11f's cross-check).
+  (ii) The event's own forward effect also enters a same-coin baseline, through every draw whose
+      window contains the effect: draws starting in the H before entry as well as those starting
+      inside the event's window. If the effect persists through t + W, the baseline contains
+      H/(2W) of it whatever its timing inside [t, t + H]: 0.071, 0.143 and 0.214 at 24h, 48h and
+      72h. If it fully reverses before t + W, the share is zero; if the reversal overshoots, it is
+      below zero.
+  (iii) When H is a large fraction of W, the oldest part of the run-in is only partly reachable, so
+      uniform capture overstates it there.
+- An iid placebo with the real triggers does reproduce the look-back artefact, because the triggers
+  select synthetic run-ins and legacy pre-event draws capture them. What it lacks is this window's
+  multi-day drift variation (what broke amendment 10) and its cross-sectional structure. The placebo
+  below keeps the real market path.
+- A baseline taken from other coins over exactly the event's own window [entry, entry + H] has no
+  same-coin look-back channel. Its remaining risks:
+  - exposure to the market factor (11e tests it);
+  - exposure to factors a one-factor placebo cannot see, such as size, liquidity or sector (the
+    liquidity-matched reading of 11f);
+  - other coins firing the same signal at or shortly before the event (11b);
+  - in the fallback, a beta estimated over the run-in (11c);
+  - the gap between log and simple returns, which no longer cancels when the event coin and its
+    basket differ in volatility (11c-bis).
+
+### 11b. Primary design — same-time cross-sectional baseline (engine --baseline-mode xs)
+For an event of signal S on coin c, with signal bar t and entry T (the open of the first bar after t,
+unchanged), at each registered horizon h:
+  r_c(T, h)   the position's return under the engine's existing entry and exit rules. Direction-
+              adjusted, plus funding accrued hour by hour where the experiment accrues it
+              (experiment 10, and the inversions of 11g). It is computed in both return spaces of
+              11c-bis.
+  b_c(T, h)   the equal-weight mean of r_j(T, h), in the same space and direction, over every coin
+              j ≠ c that at the same decision time:
+              (i)   is in the point-in-time universe (rolling 24h quote volume ≥ $500k as of t's
+                    close, the event's own rule);
+              (ii)  has an entry under the event's rule: its first bar after bar t opens within the
+                    entry-gap tolerance of t's close, at a positive price;
+              (iii) has a valid return at h under the same exit rule;
+              (iv)  is not itself firing S at bar t (in-universe, before de-overlap). Same-bar
+                    co-firers are excluded so the event's own condition and effect stay out of its
+                    baseline.
+              For a short signal every r_j is a short's return, with a short's funding.
+  diff        r_c − b_c. An event with fewer than 20 baseline coins at h has no baseline at h.
+Missing data: the existing exit rule (last close at or before T + h, valid only within h/2 of it)
+applies to the event and every baseline coin alike.
+Delistings: a coin whose data stops for good inside the train window (its last train bar is before
+2026-03-31 23:00) is settled at its last close whenever [T, T + h] runs past that bar, events and
+baseline coins alike, with funding accrued up to it. 11 coins delist inside train: REQ, OGN, STG,
+kDOGS (2025-08-04), MKR, NEIROETH, OMNI, LAUNCHCOIN, AI16Z, FXS, OM. The end of the train window is
+not a delisting: windows crossing 2026-04-01 keep the existing rule, and nothing past it is read.
+Reported, not gating, per experiment and horizon:
+  - the number of event and baseline positions settled at a delisting;
+  - the share of baseline weight from coins on which S fired (in-universe, before de-overlap) at
+    any bar in (t − h, t), i.e. the dilution that remains;
+  - for events left with fewer than 20 baseline coins: their count and the share of the legacy diff
+    they carried, with 2025-10-10 shown separately.
+Everything else (universe threshold, entry convention, horizons, de-overlap, costs) is each
+experiment's registered setting. Legacy and buffered stay available and unchanged.
+
+### 11c. Pre-registered fallback — beta-adjusted (--baseline-mode xs-beta), only if 11b fails 11e
+  diff = r_c − β_c × b_c, with b_c as in 11b. For a total return, β_c multiplies the baseline's total.
+  β_c = (2/3) × OLS slope + 1/3, i.e. shrunk toward 1. The slope is c's UTC-daily log returns
+  regressed on the leave-one-out equal-weight daily log return of the in-universe coins. It is
+  estimated over the 30 days that end where the defining window starts, [t − D − 30d, t − D), with
+  D the signal's DEFINING_LOOKBACK_HOURS, so neither the run-in nor anything later enters it. It
+  needs at least 20 daily observations; otherwise β_c = 1 (counted). The design estimates β_c from
+  the data it is given, real or synthetic, using pre-entry data only.
+
+### 11c-bis. Return spaces
+The engine's returns are log returns. Against a cross-sectional basket of different volatility, a
+log diff understates a long's simple-return P&L relative to the basket by about
+(σ²_event − σ²_basket)/2, and overstates a short's by the same amount. At 72h on thin coins that can
+exceed c2. Every diff is therefore computed in both spaces:
+  log      the engine's definition: direction-adjusted log price return, plus funding.
+  simple   P&L as a fraction of entry notional. A long's price return is exit/entry − 1 and a
+           short's is 1 − exit/entry, plus funding. The basket is the equal-weight portfolio of its
+           coins' simple returns.
+  - A reading meets its rule only if it does so in BOTH spaces.
+  - Hedged and unhedged readings use simple returns, since that is the P&L.
+  - The log-minus-simple gap is reported in every cell.
+
+### 11d. Inference
+  - Registered: the hour-clustered block bootstrap of the mean paired diff, 2000 iterations, seed
+    42, at each experiment's registered alpha, with de-overlap as registered.
+  - Also, because events in different hours with overlapping windows share factor shocks: a block
+    bootstrap over consecutive non-overlapping blocks of length h by entry time, aligned to the
+    period start, at the same alpha, 2000 iterations, seed 42. Known limitation, disclosed in
+    advance: neighbouring blocks still overlap, so this interval can also be somewhat narrow.
+  - Screen status (11h) requires the rule to be met under both intervals, in both return spaces.
+
+### 11e. Gate — placebo data only
+No real signal is scored under 11b or 11c before that design passes this gate.
+Placebo world (built once per seed, with one coin in memory at a time):
+  m(τ)      the equal-weight mean of the real 1h log returns of the coins in the universe at τ.
+  β_c       c's daily beta: the OLS slope of its real UTC-daily log returns on the daily sum of m,
+            over the train window. It is daily because 1h betas of thin coins are biased toward
+            zero by stale prices. Used only to build the placebo; the design under test never sees
+            it.
+  σ_c(d)    the SD of c's real 1h residuals (r − β_c m) on UTC day d, or c's whole-window residual
+            SD if it has fewer than 6 hours that day.
+  Synthetic 1h log return of c at τ: β_c m(τ) + ε, with z iid N(0, 1) keyed by (seed, coin), in two
+  worlds:
+    log null      ε = σ_c(d) z            zero-mean log shocks; gates the log diff
+    simple null   ε = σ_c(d) z − σ_c(d)²/2   zero-mean simple shocks; gates the simple diff
+  No predictability in either world, by construction.
+  Bars exist only where c has real 1h bars, so real listings, gaps and delistings are kept. 1h OHLC
+  comes from 12 Brownian-bridge sub-steps per hour, and 4h bars are aggregated from those 1h bars on
+  the real 4h lattice. Volumes are real throughout (5m for the universe, native volume for
+  triggers), so universe membership is the real one.
+Geometries:
+  experiment 4   the real trend_pullback_4h code on synthetic 4h bars; de-overlap 72h; 24/48/72h.
+  experiment 7   the real breakout_retest_4h code (locked PARAMS) on synthetic 4h bars with real 4h
+                 volume; de-overlap 48h; 24/48h.
+  experiment 10  APPROXIMATION, since funding is not simulated; price only.
+                 - Long fires at closed 1h bar t iff c's synthetic trailing-72h log return ≤ q_L
+                   and an independent uniform draw < p_L.
+                 - Short fires iff that return ≥ q_S and a draw < p_S.
+                 - Coin in-universe; de-overlap 72h; 24/48/72h.
+                 - (q, p) are calibrated per world on seed 0 to match the real runs, then fixed: the
+                   post-dedup count and the events' mean trailing-72h price change into entry (long
+                   3,139 and −3.25%; short 970 and +2.62%).
+                 - Seed 0 is used only for this calibration, never in the gate.
+  Synthetic vs real event counts and mean pre-entry moves are reported per geometry and world.
+Variance reduction: control variates, known exactly in the placebo, with mean zero given everything up
+to entry.
+  log world: each position's return = β_c × (m over its realised window) + S_c, where S_c is the sum
+  of its synthetic shocks over that window. The gate subtracts from each diff
+  S_event − Σ w_j S_j, with w_j the design's baseline weights (β_c-scaled under 11c).
+  simple world: a position's simple return = exp(β_c M) − 1 + exp(β_c M)(exp(S_c) − 1), with M the
+  market log return over its window. The gate subtracts exp(β M)(exp(S) − 1) for the event, minus
+  the same design-weighted terms for its baseline.
+  Expectations are unchanged. Raw and adjusted values are both reported.
+Statistic: for geometry g, horizon h, world w and seed s, A(g,h,w,s) is the mean adjusted diff over
+that seed's events. The gate CI for (g,h,w) is the 95% t-interval of A over the gate seeds. Seeds are
+independent replications given the real market path.
+Seeds: an internal pilot runs seeds 1–5 in both worlds, which fixes the variance. Then
+S = min(30, max(5, ceil((t(0.975,4) × SDmax / 0.025%)²))), where SDmax is the largest across-seed
+SD of A over all (g,h,w) in the pilot. Seeds 6..S are then run, and the decision uses seeds 1..S. If
+S = 30 cannot fit the CI inside the band, the design fails; seeds are not added.
+PASS iff, in BOTH worlds, at every registered horizon of every geometry, the gate CI lies entirely
+inside (−0.05%, +0.05%).
+Sanity: the same construction with β_c = 1 for every coin, seeds 1–5, both worlds. Its adjusted CI
+must lie inside ±0.05% at every (g,h,w). A sanity failure is an implementation fault: it is fixed,
+the placebo is re-run before the gate is read, and the log records it.
+Reported, not gating:
+  - G1 on real data: amendment 10e's exact random-entry bias, computed without the co-firer rule
+    (random entry has no signal). For an equal-weight leave-one-out design it is identically zero,
+    so it checks bookkeeping only.
+  - The named nulls on real data under the adopted design, beside legacy, in both spaces.
+Decision:
+  - If 11b passes the gate and the sanity run, 11b is adopted.
+  - Otherwise 11c is gated on the same seeds and synthetic worlds, and adopted if it passes. The
+    harness computes both designs' statistics in one pass, but 11c's are written to a separate file
+    that is read only if 11b fails.
+  - If both fail: stop and report. No third design without the operator.
+Lock: the adopted design's code and the gate report are committed before any real signal is scored
+under it.
+
+### 11f. Measurement — only after 11e adopts a design and it is locked
+Re-measured under the adopted design, on full train and both halves, with each experiment's
+registered flags, horizons, decision rule and alpha unchanged:
+  experiment 4   amendment 1c; decision at 48h/72h; CI95 read hour-clustered, as in amendment 10f.
+  experiment 7   amendment 7a; 24h/48h; CI95 hour-clustered.
+  experiment 10  long and short; amendment 9b; 24h/48h/72h; CI97.5 hour-clustered; total return.
+Old vs new are shown side by side in both spaces. Old means the legacy readings: experiment 4 re-run
+under legacy with --dump-baseline (it must reproduce its recorded runs exactly); experiments 7 and 10
+from their recorded dumps.
+The recorded verdicts are NOT rewritten. The new numbers are new readings under a corrected
+instrument, with the status in 11h.
+Reported in every cell, beside the registered criterion:
+  - the event return net of c2 (unhedged, simple);
+  - the diff net of 2 × c2 (hedged, simple: long the coin, short the basket); under 11c, net of
+    (1 + β_c) × c2. Both are floors, since the basket is ~97 coins;
+  - the log-minus-simple gap;
+  - the H-block CI beside the hour-clustered one.
+Liquidity-matched reading, registered use: the baseline is restricted to the other eligible coins in
+the event coin's tercile of 24h quote volume at t, with terciles taken over the universe at t. It
+needs at least 10 such coins; otherwise there is no reading (counted). If a reading meets its rule
+under the adopted design but the liquidity-matched reading has the opposite sign or less than half
+its magnitude, it is flagged "liquidity-sensitive" and is not nominated without a separate
+registration.
+Descriptive cross-check: 10g's formula applied to experiments 4, 7 and 10 against (new − old), both
+as registered in 10g and with 11a(i)'s reference correction. New − old also contains drift and beta
+differences between the two baselines, so agreement is rough by construction.
+
+### 11g. New hypotheses, registered now — short-side inversions of experiments 4 and 7
+trend_pullback_4h_short takes budget slot 11 and breakout_retest_4h_short slot 12. Each keeps its
+registered trigger, de-overlap and horizons, with DIRECTION = short. Its registered criteria apply
+with the sign flipped: the short's own diff against the same-direction (short) baseline must meet
+them.
+  experiment 4 short   PASS iff, at 48h or 72h, the CI95 lower bound of the diff > c2 and the diff
+                       > 0 in both halves; power gate n ≥ 300.
+  experiment 7 short   PASS iff, at 24h or 48h, the CI95 lower bound > c2 and the diff > 0 in both
+                       halves; power gate n ≥ 300.
+  - Return: total return, i.e. price plus funding accrued hour by hour (a short receives or pays
+    it), with the price-only reading beside it.
+  - Both spaces and both intervals (11c-bis, 11d), as for every reading.
+  - Measured only under the design 11e adopts, never under legacy or buffered.
+Status:
+  - Both inversions were generated from this train data, after experiments 4 and 7 had failed in the
+    long direction. A train PASS is a screen only: it makes the inversion eligible for nomination,
+    and the holdout is the test.
+  - Under a same-direction cross-sectional baseline, a short's log price diff is exactly minus the
+    long's. Each inversion is therefore the re-measured long statistic read with the opposite sign,
+    apart from funding and the simple-space gap. It is not independent evidence.
+
+### 11h. Multiplicity and status
+  - The two inversions are new hypotheses in slots 11 and 12. The program's count of scored
+    variants rises from 10 to 12.
+  - The four re-measurements consume no slot: same hypotheses, corrected instrument. They are
+    second looks, so a re-measured reading that meets its rule is NOT a clean pre-registered PASS.
+    It is labelled "meets its rule under the corrected instrument" and has screen status, like the
+    inversions.
+  - Screen status requires the rule to be met in both return spaces and under both intervals.
+    Liquidity sensitivity (11f) restricts nomination further.
+  - Nomination remains an explicit human decision. Recorded verdicts stand.
+
+### 11i. Practical
+  - A forward-return panel, built in one pass over the coins with one coin in memory at a time, per
+    native timestamp and coin:
+    - universe flag and entry validity;
+    - r(T, h) per registered h, direction and space (price, plus long and short funding accrual on
+      the 1h panel);
+    - realised exit time, a delisting flag and the 24h quote volume.
+    That is about 1,464 × 204 rows on the 4h grid and 5,856 × 204 on the 1h grid. The same builder
+    serves the real data and every placebo seed.
+  - Runtimes are estimated before running. Anything expected to exceed an hour waits for the
+    operator. A job killed by the host is not restarted without asking. Engine runs go one process
+    at a time.
+  - The write-up is appended to docs/backtest_experiments.md, together with a dated erratum to 10g:
+    with 11a(i)'s reference correction, the 6h underperformance of experiments 2 and 3 essentially
+    disappears. New commits only.

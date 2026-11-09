@@ -1408,6 +1408,12 @@ registered to measure them failed its gate, and at their 48–72h horizons the
 artefact's factor H / 2W is three to five times its 6h value. Until they are
 measured, the pattern is not evidence of a market property.
 
+*Addendum, 2026-11-10.* Corrected for the reference overlap that the 10g table
+missed (see the 10g erratum), experiment 2's 6h diff is about +0.15% rather than
++0.09%, and experiment 3's about −0.03%. For both up-move signals, the 6h
+underperformance essentially disappears. The note's conclusion is stronger, not
+weaker.
+
 What experiment 5 adds to that picture is *why* the mean is negative in at
 least one case: not a uniformly bad entry, but a mildly positive median paired
 with a fat left tail (median MAE −2.28% against median MFE +1.97%, mean MAE
@@ -1654,3 +1660,134 @@ none is re-run. Two readings follow from the table:
   experiment 1 goes from +0.110 to about +0.04, experiment 8 from +0.107 to about
   +0.03. That is the mechanism the experiment-10 write-up suspected.
 These are estimates from the M × H / (2W) approximation, not re-measurements.
+
+*Erratum, 2026-11-10 (amendment 11a(i); the text above stands as written).* The table
+understates every correction. M's reference, the mean trailing move over the event's
+±W pool, overlaps the event's own run-in, which shrinks M by the factor
+(1 − m/(2W)), with m = min(D, W). That is a factor of 1/6 for experiment 2 (m = 24h,
+W = 3d), 0.14 for experiments 1 and 8 (m = 20h), and 1/2 wherever D ≥ W (experiments
+3, 5 and 6). The factor does not depend on the run-in's shape. Corrected:
+
+| exp | 1h: recorded → corrected | 6h: recorded → corrected |
+|---|---|---|
+| 1 `legacy_dipbuy` | +0.089 → +0.076 | +0.110 → **+0.031** |
+| 2 `breakout_24h` | +0.026 → +0.085 | −0.205 → **+0.149** |
+| 3 `rel_strength_btc` | −0.053 → −0.006 | −0.315 → **−0.031** |
+| 5 `extreme_dip_5m` | −0.124 → −0.127 | −0.372 → −0.392 |
+| 6 `extreme_dip_liq` A | +0.706 → +0.638 | −0.603 → −1.012 |
+| 6 `extreme_dip_liq` B | +0.211 → +0.206 | −0.081 → −0.114 |
+| 8 `legacy_dipbuy_loose` | +0.023 → +0.008 | +0.107 → **+0.016** |
+| 9 `ema_cross_15m` | −0.024 → −0.021 | +0.001 → +0.019 |
+
+(%, raw diff against the legacy baseline.) With the correction, the 6h
+underperformance of experiments 2 and 3 essentially disappears: about +0.15% and
+−0.03%. The note under "pattern worth naming" therefore holds more strongly, not
+less. The dip-buy family's sub-cost 6h edge also nearly vanishes: +0.03% and +0.02%.
+
+No verdict changes.
+- Experiment 2's corrected 6h point estimate reaches the cost line. Its iid lower
+  bound would be about +0.09%, still below c2, and its half2 6h diff (−0.45%) stays
+  negative after the correction, so two criteria still fail.
+- When the trigger's dependence on the past reaches beyond the declared D
+  (experiments 1, 2, 8 and 9, where D < W), M over D misses part of the reachable
+  run-in. Their corrections may be larger still.
+
+---
+
+## Amendment 11 — same-time cross-sectional baseline: gate PASSED, adopted (2026-11-10)
+
+**Registered before any code**: `docs/backtest_preregistration.md` amendment 11,
+written 2026-11-09 16:56 UTC after the operator reviewed a draft and settled its
+open choices. It was written after the legacy results of experiments 4, 7 and 10,
+amendment 10's failed gate and 10g were known.
+
+**Design (11b).** An event's baseline is the equal-weight mean return of every
+other coin over exactly the event's own window [entry, entry + h]. A coin counts
+only if, at the same decision time, it:
+- is in the universe;
+- has an entry under the event's rule;
+- has a valid return at h;
+- is not itself firing the same signal at that bar (same-bar co-firers are
+  excluded).
+Other rules:
+- Positions are in the event's direction.
+- Coins that delist inside the window are settled at their last close.
+- At least 20 baseline coins are required.
+- Every diff is computed in both log and simple returns.
+
+The beta-adjusted fallback (11c) was computed in the same pass and written to a
+sealed file. 11b passed, so that file was never read.
+
+**Gate (11e): PASS.**
+- Placebo: hourly log return = β_c × m(τ) + ε, as registered. It keeps the real
+  market path, daily betas, per-day idiosyncratic volatility, real bar times,
+  volumes and universe, and comes in both a log null and a simple null.
+- Variance reduction: the exactly known shock part of each position's return is
+  removed as a control variate.
+- Calibration, seed 0 only. Experiment 10's price proxies per world:
+  - log world: long q = +0.150, p = 0.0089; short q = −0.089, p = 0.0025.
+  - simple world: long q = +0.187, p = 0.0086; short q = −0.081, p = 0.0026.
+  - They match the real counts within 2 events and the real mean pre-entry moves
+    within 0.02 points (long) and 0.02–0.11 points (short).
+  - The first calibration run matched the counts but not the moves (−9.4% against
+    −3.25%). Its bisection bracket stopped at the median. That was a bug, fixed
+    before any gate seed ran.
+  - The proxies are necessarily loose: the real funding events' pre-entry moves are
+    mild next to the synthetic 72h spread.
+- Pilot: seeds 1–5 gave a largest across-seed SD of 0.0449%, so S = 25 by the
+  registered formula. Each world-seed run took about 8 s.
+
+Mean control-variate-adjusted diff, with its 95% CI over 25 seeds:
+
+| geometry | h | log world | simple world |
+|---|---|---|---|
+| exp 4 | 24h | −0.012% [−0.021, −0.004] | −0.013% [−0.022, −0.003] |
+| exp 4 | 48h | −0.011% [−0.025, +0.003] | −0.014% [−0.027, −0.001] |
+| exp 4 | 72h | −0.003% [−0.023, +0.016] | −0.009% [−0.027, +0.010] |
+| exp 7 | 24h | +0.003% [−0.006, +0.012] | +0.001% [−0.007, +0.009] |
+| exp 7 | 48h | +0.014% [+0.001, +0.027] | +0.008% [−0.002, +0.018] |
+| exp 10 long (proxy) | 24h | +0.002% [−0.007, +0.011] | +0.001% [−0.007, +0.009] |
+| exp 10 long (proxy) | 48h | +0.007% [−0.005, +0.018] | +0.003% [−0.008, +0.013] |
+| exp 10 long (proxy) | 72h | −0.004% [−0.013, +0.006] | −0.008% [−0.017, +0.001] |
+| exp 10 short (proxy) | 24h | −0.008% [−0.020, +0.004] | −0.006% [−0.018, +0.006] |
+| exp 10 short (proxy) | 48h | −0.015% [−0.032, +0.001] | −0.010% [−0.026, +0.007] |
+| exp 10 short (proxy) | 72h | −0.010% [−0.029, +0.009] | −0.003% [−0.022, +0.017] |
+
+Every CI lies inside ±0.05%. The largest |mean| is 0.015%, a tenth of c2. Four
+CIs exclude zero (experiment 4 at 24h in both worlds and at 48h in the simple
+world; experiment 7 at 48h in the log world). These are small factor exposures
+the design leaves, all inside the band.
+
+Sanity run (β = 1, seeds 1–5): every |mean| ≤ 0.0012% and every CI inside
+±0.006%.
+
+Synthetic vs real events (means over seeds; log world / simple world):
+
+| geometry | events, synthetic | events, real | trailing-72h move into entry, synthetic | real |
+|---|---|---|---|---|
+| exp 4 | 1,767 / 1,673 | 1,969 | +4.03% / +3.97% | +5.20% |
+| exp 7 | 2,265 / 2,216 | 2,843 | +3.46% / +3.38% | +4.57% |
+| exp 10 long | 3,070 / 3,075 | 3,139 | −3.08% / −3.03% | −3.24% |
+| exp 10 short | 994 / 988 | 970 | +2.19% / +2.25% | +2.62% |
+
+The inversions (11g) need no separate gate rows for their price part. Under a
+same-direction baseline, a short's price diff is exactly minus the long's in both
+spaces, so the experiment 4 and 7 rows cover it. Their funding part is untested,
+as for experiment 10.
+
+**Decision: 11b ADOPTED.**
+- The engine runs `--baseline-mode xs`.
+- It refuses `xs-beta`, which was not adopted.
+- The two inversion modules refuse every other baseline.
+- Legacy stays the default.
+
+Reproduce, in order: `python -m backtest.amend11_placebo skeleton`, `calibrate`,
+`run --seeds 1-25`, `run --seeds 1-5 --beta1`, `pilot`, `gate`.
+
+**Lock.** The following are committed before any real signal is scored under 11b:
+- this write-up;
+- the placebo (`backtest/amend11_placebo.py`);
+- the adopted design (`backtest/xs_baseline.py` and the engine hook);
+- the scorer (`backtest/amend11_score.py`);
+- the two inversion modules and the tests.
+The measurement follows in the next section.

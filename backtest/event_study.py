@@ -165,7 +165,11 @@ DEFAULT_BASELINE_EXCLUSION_HOURS = 0.0
 # +/-W (amendment 1a); "buffered" = the mirrored buffer of amendment 10c. The
 # default followed the amendment-10 gate, which FAILED (2026-11-09): buffered is
 # NOT adopted and stays available only to reproduce that gate.
-BASELINE_MODES = ("legacy", "buffered")
+PROCESS_COIN_MODES = ("legacy", "buffered")
+# Same-time cross-sectional baselines (amendment 11; backtest/xs_baseline.py). A mode runs only
+# if amendment 11e's gate adopted it (xs_baseline.ADOPTED_MODE).
+XS_MODES = ("xs", "xs-beta")
+BASELINE_MODES = PROCESS_COIN_MODES + XS_MODES
 DEFAULT_BASELINE_MODE = "legacy"
 
 # Pre-registered split (docs/backtest_preregistration.md — LOCKED, immutable).
@@ -510,8 +514,9 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     volume (see universe_mask). `direction` sets the position's price-return
     sign for events AND baseline draws; `funding` (signal NEEDS_FUNDING) adds
     hour-by-hour funding accrual to both, making `ret` the total return."""
-    if baseline_mode not in BASELINE_MODES:
-        raise ValueError(f"baseline_mode {baseline_mode!r} not in {BASELINE_MODES}")
+    if baseline_mode not in PROCESS_COIN_MODES:
+        raise ValueError(f"baseline_mode {baseline_mode!r} not in {PROCESS_COIN_MODES} "
+                         "(cross-sectional modes run through backtest.xs_baseline)")
     if baseline_mode == "buffered" and not allow_failed_baseline:
         raise ValueError("baseline_mode='buffered' FAILED its amendment-10 validation gate "
                          "and is not adopted; pass allow_failed_baseline=True only to "
@@ -1096,6 +1101,16 @@ def main(argv=None):
     if args.i_understand_buffered_failed_gate and args.baseline_mode != "buffered":
         ap.error("--i-understand-buffered-failed-gate applies to --baseline-mode "
                  "buffered only")
+    # Amendment 11: a cross-sectional mode runs only if its gate adopted it, and modules
+    # registered as measured only under the adopted design refuse every other baseline.
+    if args.baseline_mode in XS_MODES:
+        from backtest import xs_baseline as _xs
+        if args.baseline_mode != _xs.ADOPTED_MODE:
+            ap.error(f"--baseline-mode {args.baseline_mode} was not adopted by amendment 11e "
+                     f"(adopted: {_xs.ADOPTED_MODE})")
+    if getattr(signal_mod, "REQUIRES_XS", False) and args.baseline_mode not in XS_MODES:
+        ap.error(f"signal {args.signal} is registered to be measured only under the "
+                 "cross-sectional design amendment 11e adopted (amendment 11g)")
     # Defining lookback D (amendment 10d): required by the buffered baseline.
     module_d = getattr(signal_mod, "DEFINING_LOOKBACK_HOURS", None)
     d_hours = None
@@ -1132,9 +1147,17 @@ def main(argv=None):
     dedup_ms = int(args.dedup_hours * 3_600_000)
     baseline_window_ms = int(baseline_window_days * 86_400_000)
     mfe_mae_window_ms = int(args.mfe_mae_hours * 3_600_000) if args.mfe_mae else 0
-    if excl_ms > 0 and args.baseline_mode == "buffered":
+    if excl_ms > 0 and args.baseline_mode != "legacy":
         ap.error("--baseline-exclusion-hours is a legacy-mode diagnostic; it cannot be "
-                 "combined with --baseline-mode buffered")
+                 f"combined with --baseline-mode {args.baseline_mode}")
+    if args.baseline_mode in XS_MODES:
+        from backtest import xs_baseline as _xs
+        return _xs.run_xs_engine(
+            signal_mod, args, signal_name=signal_name, params=params, tf=tf,
+            horizon_order=horizon_order, direction=direction, funding=funding,
+            entry_gap_min=entry_gap_min, period_start=period_start,
+            period_end=period_end_exclusive, period_label=period_label, coins=coins,
+            d_hours=float(module_d) if module_d is not None else None)
     if args.baseline_mode == "buffered":
         print("WARNING: --baseline-mode buffered FAILED its validation gate "
               "(amendment 10e): under random entry it fabricates a bias of up to "

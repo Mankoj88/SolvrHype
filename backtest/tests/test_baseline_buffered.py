@@ -107,6 +107,7 @@ REGISTERED_D = {
     "trend_pullback_4h": 200, "breakout_retest_4h": 768, "breakout_24h": 24,
     "rel_strength_btc": 732, "extreme_dip_5m": 721, "extreme_dip_liq": 721,
     "legacy_dipbuy": 20, "legacy_dipbuy_loose": 20, "ema_cross_15m": 5,
+    "trend_pullback_4h_short": 200, "breakout_retest_4h_short": 768,    # amendment 11g
 }
 
 
