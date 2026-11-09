@@ -34,6 +34,7 @@ TIMEFRAME = _impl.TIMEFRAME
 NEEDS_FUNDING = _impl.NEEDS_FUNDING
 DIRECTION = "long"
 PARAMS = _impl.PARAMS
+DEFINING_LOOKBACK_HOURS = _impl.DEFINING_LOOKBACK_HOURS
 
 
 def compute(df_5m: pd.DataFrame, df_1h: pd.DataFrame | None,

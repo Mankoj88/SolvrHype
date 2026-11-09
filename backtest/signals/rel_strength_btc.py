@@ -56,6 +56,9 @@ import numpy as np
 import pandas as pd
 
 SIGNAL_NAME = "rel_strength_btc"
+# Defining lookback D (amendment 10d): the 30-day percentile window of 12h
+# relative returns.
+DEFINING_LOOKBACK_HOURS = 30 * 24 + 12      # 732h
 NEEDS_COIN = True
 
 BTC_SYMBOL = "BTC"

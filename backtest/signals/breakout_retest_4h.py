@@ -59,6 +59,9 @@ import numpy as np
 import pandas as pd
 
 SIGNAL_NAME = "breakout_retest_4h"
+# Defining lookback D (amendment 10d): the 30-day level lookback, counted from
+# the break bar, plus up to 12 x 4h from the break to the retest (signal) bar.
+DEFINING_LOOKBACK_HOURS = 30 * 24 + 12 * 4     # 768h
 TIMEFRAME = "4h"
 NEEDS_VARIANT = True
 

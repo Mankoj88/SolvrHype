@@ -64,6 +64,9 @@ from ta.momentum import StochRSIIndicator
 from ta.trend import MACD, EMAIndicator
 
 SIGNAL_NAME = "legacy_dipbuy"
+# Defining lookback D (amendment 10d): the 240-candle (20h) fetch window bounds
+# every input of the definition.
+DEFINING_LOOKBACK_HOURS = 20
 
 BAR_MS = 300_000
 

@@ -33,6 +33,8 @@ import numpy as np
 import pandas as pd
 
 SIGNAL_NAME = "ema_cross_15m"
+# Defining lookback D (amendment 10d): the EMA20 window, 20 x 15m.
+DEFINING_LOOKBACK_HOURS = 5
 TIMEFRAME = "15m"
 
 PARAMS = {"ema_fast": 5, "ema_slow": 20, "min_history_bars": 60}

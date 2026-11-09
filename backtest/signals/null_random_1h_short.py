@@ -19,6 +19,8 @@ from backtest.signals.null_random_1h_long import (DIRECTION_TAG, SEED,
                                                    random_fires)
 
 SIGNAL_NAME = "null_random_1h_short"
+# Defining lookback D (amendment 10d): a random signal reads no price history.
+DEFINING_LOOKBACK_HOURS = 0
 TIMEFRAME = "1h"
 NEEDS_COIN = True
 NEEDS_FUNDING = True

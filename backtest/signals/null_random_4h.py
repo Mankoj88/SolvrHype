@@ -35,6 +35,8 @@ import numpy as np
 import pandas as pd
 
 SIGNAL_NAME = "null_random_4h"
+# Defining lookback D (amendment 10d): a random signal reads no price history.
+DEFINING_LOOKBACK_HOURS = 0
 TIMEFRAME = "4h"
 NEEDS_COIN = True
 

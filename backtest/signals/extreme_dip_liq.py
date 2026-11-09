@@ -64,6 +64,8 @@ from backtest.aggregate_liquidations import (  # noqa: E402
     LIQ_DIR, join_liq_onto)
 
 SIGNAL_NAME = "extreme_dip_liq"
+# Defining lookback D (amendment 10d): the 30-day z-score window of 1h returns.
+DEFINING_LOOKBACK_HOURS = 30 * 24 + 1       # 721h
 TIMEFRAME = "5m"
 NEEDS_COIN = True
 NEEDS_VARIANT = True

@@ -25,6 +25,8 @@ import numpy as np
 import pandas as pd
 
 SIGNAL_NAME = "null_random"
+# Defining lookback D (amendment 10d): a random signal reads no price history.
+DEFINING_LOOKBACK_HOURS = 0
 NEEDS_COIN = True
 
 SEED = 20260728

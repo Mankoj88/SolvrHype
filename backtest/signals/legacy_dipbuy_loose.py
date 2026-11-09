@@ -72,6 +72,9 @@ from numpy.lib.stride_tricks import sliding_window_view
 from ta.trend import EMAIndicator
 
 SIGNAL_NAME = "legacy_dipbuy_loose"
+# Defining lookback D (amendment 10d): the 240-candle (20h) fetch window bounds
+# every input of the definition.
+DEFINING_LOOKBACK_HOURS = 20
 
 BAR_MS = 300_000
 

@@ -852,3 +852,224 @@ nominate it. CARRY-CONFIRMED does NOT confer eligibility — at most it motivate
 registered hypothesis (e.g. a hedged carry) with its own budget slot. Nomination, consuming the
 single-use holdout, and any live change remain separate, explicit human decisions. Holdout
 (2026-04-01 onward) untouched.
+
+---
+
+## Amendment 10 — 2026-11-09
+
+Made while the holdout is still sealed. Relaxes no holdout rule. TRAIN only. No holdout data of any
+kind — candles or auxiliary — has been read, and this amendment authorises none. It nominates
+nothing. Written at 2026-11-09 14:41 UTC, BEFORE the engine change it specifies, before any run under
+that change, and before any number its gate or its re-measurement uses had been computed.
+
+### 10a. Provenance — read before weighing the result
+This amendment was written AFTER the legacy-baseline results of experiments 4, 7 and 10 were known,
+and one of them motivates it: experiment 10's post-hoc look-back diagnostic (backtest/exp10_posthoc.py,
+not registered) and the operator's read-out of it. The defect, the fix, the gate that decides whether
+the fix is adopted, the experiments re-measured and the decision rules applied are all fixed here
+before any of them is computed, and the gate is written to be able to fail. The specification is the
+operator's (quoted verbatim where marked). Two choices it left open were settled with the operator
+before this text was written: how the gate's "|mean| well under 0.1%" is tested (10e, G1), and that
+the excluded zone is mirrored (10c).
+
+### 10b. The defect — the program's third baseline-validity defect
+Operator's text (verbatim): "baseline draws whose forward window overlaps the event's own
+defining-move window are not random with respect to the event. For down-move signals (dips, negative
+funding) pre-event draws capture the run-down and depress the baseline; for up-move signals
+(breakout, pullback) they capture the run-up and inflate it. The bias scales with horizon /
+baseline-window ratio, so long-horizon experiments (4, 7, 10) are affected and short-horizon ones are
+largely not."
+
+Recorded beside the program's two earlier validity defects. All three were found the same way, by
+asking what the number would look like if it were wrong:
+  1. the ±6h event-keyed exclusion (amendment 1a): pool membership conditioned on the future, which
+     removed the run-up bars and fabricated edge for up-move signals;
+  2. iid inference (amendments 4b, 4c-bis): a market-wide cascade striking many coins in one UTC hour
+     was treated as many independent observations;
+  3. this one: the no-exclusion pool that 1a adopted keeps draws whose forward windows overlap the
+     event's defining move (and the event's own forward window), so the baseline is not random with
+     respect to what the signal conditioned on.
+
+Size. Suppose an event's defining window [T − D, T] carries an excess move M relative to its pool. A
+legacy draw taken uniformly within ±W then picks up M × H / (2W) of it on average when D + H <= W.
+When D exceeds W, M is the excess over the last W only. Draws overlapping the event's own forward
+window add a smaller bias toward the null. The factor H / 2W at the registered horizons:
+  5m and 15m modes (W = 72h):   15m 0.0017    1h 0.0069    6h 0.042
+  1h and 4h modes  (W = 168h):  24h 0.071     48h 0.143    72h 0.214
+Experiment 10 long at 72h: the trailing 72h price change into entry was −3.25% for the events
+against −1.58% for their draws, so M = −1.67%. That puts about +0.36% of its +1.36% diff on the
+baseline. The post-hoc split put it near +0.4%.
+
+### 10c. The fix — buffered two-sided baseline (engine --baseline-mode buffered)
+Operator's text (verbatim): "Draw baseline bars from both sides, symmetric in expected count,
+EXCLUDING any draw whose measurement window [s, s+H] intersects [t - D, t + H], where t is the signal
+bar and D is the signal's declared defining-lookback (a new required field in each signal module;
+e.g. funding_carry D = 72h, trend_pullback D = the EMA/ATR window, breakout_retest D = the level
+lookback). Two-sided is required: a forward-only baseline is NOT acceptable — the readout already
+shows the long null reads +0.35% under at-or-after comparison, i.e. forward-only carries its own
+artefact from the period's downward trend. Symmetric draws cancel that trend; the buffer removes the
+overlap."
+
+Fixed here. Bar times are bar OPEN times, and entry stays at the next bar's open.
+  t = the event's signal bar; s = a candidate draw's bar; b = the native bar width.
+  H = the longest horizon the run computes: 6h in the 5m and 15m modes, 72h in the 1h and 4h modes.
+      One draw set serves every horizon, so the longest horizon sets the exclusion.
+  D = the signal module's DEFINING_LOOKBACK_HOURS (10d).
+  B = D + H, the buffer. L = the timeframe's registered baseline half-window (5m/15m 3d, 1h/4h 7d).
+  Exclusion, mirrored (operator's choice, 2026-11-09): every draw with |s − t| <= B is excluded, on
+      both sides. This contains the operator's rule (exclude s in [t − D − H, t + H]) and extends it
+      to t + D + H. The excluded zone, and hence the draws, are then symmetric about t, so a linear
+      trend in the drift cancels exactly.
+  Bands: before = [t − B − L', t − B) and after = (t + B, t + B + L'], with
+      L' = min(L, (t − B) − S0, S1 − (t + B)). S0 is the later of the period start and the coin's
+      first bar. S1 is the latest bar whose full H-window ends inside the run's data (last bar close
+      − b − H). This mirror truncation keeps an event's two bands equal in length near period edges,
+      listings and delistings. If L' <= 0, the event has no baseline.
+  Pool: unchanged from amendment 1a (in-universe at s, inside the period, executable entry, no
+      event-keyed exclusion). One addition: a draw's full H-window must lie inside the run's data, so
+      no draw has a truncated exit.
+  Draws: k = min(floor(K/2), n_before, n_after) from EACH band, without replacement (K = 20 gives
+      10 + 10). If k = 0, the event has no baseline. Counts are equal on each side by construction.
+      The RNG is keyed per (seed, coin, event) as now, with the before-band draws taken first.
+The event set is identical in both modes. An event without a baseline drops out of the paired
+statistics, as it already does. --baseline-mode legacy remains available and must reproduce every
+earlier run exactly.
+
+### 10d. Declared D per signal module (fixed here)
+Rule: D = the longest window the signal's definition reads, back from the signal bar, as declared by
+its parameters (for EMA and ATR: span × bar width). Pure data-hygiene history requirements
+(min_history_*) and the engine's universe filter are not part of D.
+  null_random, null_random_15m, null_random_4h, null_random_1h_long, null_random_1h_short:  0
+  funding_carry_long, funding_carry_short:  72h (operator)
+  trend_pullback_4h:  200h (EMA50 × 4h)
+  breakout_retest_4h:  768h (the 30-day level lookback, counted from the break bar, plus up to
+      12 × 4h from break to retest)
+  breakout_24h:  24h
+  rel_strength_btc:  732h (30-day percentile window of 12h relative returns)
+  extreme_dip_5m, extreme_dip_liq:  721h (30-day z-score window of 1h returns)
+  legacy_dipbuy, legacy_dipbuy_loose:  20h (the 240-candle fetch window bounds every input)
+  ema_cross_15m:  5h (EMA20 × 15m)
+Only the first four rows are used by this amendment. The others apply to any future buffered run of
+those signals, and that run's registration may revisit them first. --defining-lookback-hours may
+override D ONLY for modules declaring D = 0 (the nulls), to run a null at another signal's geometry.
+The override is recorded in the run's metadata and output tag.
+
+### 10e. Validation gate — decides whether the fix is adopted at all
+Operator's text (verbatim): "Run null_random (5m), null_random_4h, null_random_15m,
+null_random_1h_long and null_random_1h_short under the new baseline. EVERY total-return diff must
+straddle zero at every horizon with |mean| well under 0.1%. If any null reads materially non-zero,
+the design is wrong — report it and stop rather than adopting a baseline that fabricates a different
+artefact. Also report each null under the OLD baseline side by side so the change is visible."
+
+Operationalised with the operator before any number below was computed. A named null cannot test
+|mean| < 0.1% at 24–72h. Its noise comes from the random events' own returns, which no baseline
+change touches; the hour-clustered SE there is 0.14–0.19% under the legacy baseline. So the |mean|
+test is made exact (G1), and the named nulls keep the straddle test (G2).
+
+G1 — exact design bias, gating. For a configuration (timeframe, direction, funding accrual,
+horizons, D, period) and a design X in {legacy, buffered}:
+    bias_X(h) = mean over eligible bars t of [ r_h(t) − E_X[ b_h(t) ] ]
+  eligible t: every pool bar (the amendment-1a pool: in-universe, inside the period, executable
+    entry) with a valid own return at h and a non-empty baseline under X. These are the bars a
+    random-entry null could fire on.
+  r_h: the position's return at h as the engine measures it (direction-adjusted log price return,
+    plus hour-by-hour funding where the configuration accrues it).
+  E_legacy[b_h(t)] = the mean of r_h over the pool bars within ±W of t (what K uniform draws
+    estimate).
+  E_buffered[b_h(t)] = (the mean of r_h over the before band + the mean over the after band) / 2.
+  Computed over all coins with the engine's own loaders, universe mask, entry and return functions.
+  There is no resampling and no de-overlap, so each configuration, design and horizon gives one exact
+  number with no event noise and no draw noise.
+  Configurations:
+    5m  long, no funding, 15m/1h/6h, D = 0 (null_random's mode), full train;
+    15m long, no funding, 1h/6h, D = 0 (null_random_15m's mode), full train;
+    4h  long, no funding, 24h/48h/72h, D in {0, 200h, 768h}, full train, half1 and half2;
+    1h  long, funding, 24h/48h/72h, D in {0, 72h}, full train, half1 and half2;
+    1h  short, funding, 24h/48h/72h, D in {0, 72h}, full train, half1 and half2.
+  PASS iff |bias_buffered(h)| < 0.05% for every configuration and every horizon. bias_legacy is
+  computed and reported beside it, but does not gate.
+G2 — named nulls, gating. Each named null is run with --baseline-mode buffered at its own D = 0.
+  The controls of the re-measured experiments are also run at that experiment's D:
+    null_random                  as recorded, + --dump-baseline                          D = 0
+    null_random_15m              --dedup-hours 6 --extra-cost 0.0009 --dump-baseline      D = 0
+    null_random_4h               --dedup-hours 72 --dump-baseline                         D = 0, 200h
+    null_random_4h               --dedup-hours 48 --extra-cost 0.0009 --dump-baseline     D = 0, 768h
+    null_random_1h_long, _short  --dedup-hours 72 --extra-cost 0.0009 --dump-baseline     D = 0, 72h
+  PASS iff, for every run and every horizon, the hour-clustered CI95 (2000 iterations, seed 42) of
+  the total-return diff straddles 0. Each null's |mean| is reported against 0.1% but does not gate.
+  It is shown beside the same null under the legacy baseline, with the change between them. Where
+  the recorded legacy run has no baseline dump (null_random; null_random_4h --dedup-hours 72), it is
+  re-run with --dump-baseline and must reproduce the recorded counts and diffs exactly.
+Decision: if G1 and G2 both PASS, the buffered baseline is ADOPTED. It becomes the engine default for
+every future run, and 10f proceeds. If either fails, the fix is NOT adopted: the failing
+configuration is reported, legacy stays the default, and nothing in 10f is run.
+Order: the null runs and the G1 computation come first. The gate report
+(backtest/output/amend10_gate.txt) is written and read before any signal runs under the buffered
+baseline. Amendment 1b also applies: after the change, null_random, null_random_4h and
+null_random_15m must reproduce their recorded runs exactly under --baseline-mode legacy.
+
+### 10f. Re-measurement — only if 10e adopts the fix. TRAIN only.
+Each experiment runs under --baseline-mode buffered with its own registered flags plus
+--dump-baseline, and is scored by its registered decision rule, unchanged:
+  Experiment 10 (amendment 9b): funding_carry_long and funding_carry_short, D = 72h,
+    --dedup-hours 72 --extra-cost 0.0009 --dump-baseline --mfe-mae --mfe-mae-hours 72, full train,
+    half1, half2. PASS at h in {24h, 48h, 72h} iff total diff − c2 > 0, the hour-clustered CI97.5
+    lower bound of the total diff > c2, and the total diff > 0 in both halves. CARRY-CONFIRMED as
+    registered. The CI is at the registered Bonferroni alpha 0.05/2.
+  Experiment 4 (amendment 1c): trend_pullback_4h, D = 200h, --dedup-hours 72 --dump-baseline, full
+    train, half1, half2. PASS iff, at 48h or 72h, the net-of-c2 diff > 0 with CI95 excluding 0
+    (CI95 lower bound of the raw diff > c2) and the raw diff > 0 in both halves. The registered
+    "same-sign raw diff in both halves" is read, as for experiments 7 and 10, as positive in both.
+    Experiment 4 was registered before standing rule 4c-bis and scored with the engine's iid CI95.
+    Per that rule and the operator's instruction, its CI95 is read here as hour-clustered (2000
+    iterations, seed 42), with the iid interval beside it. Its legacy side is re-run with
+    --dump-baseline so that both sides get the same clustered inference. That re-run must reproduce
+    the recorded runs 20260728_104532Z, _104537Z_half1 and _104548Z_half2 exactly.
+  Experiment 7 (amendment 7a): breakout_retest_4h, D = 768h, --dedup-hours 48 --extra-cost 0.0009
+    --dump-baseline, full train, half1, half2. PASS iff, at 24h or 48h, the hour-clustered CI95 lower
+    bound of the raw diff > c2 and the raw diff > 0 in both halves. Legacy side: the recorded runs
+    20261103_035509Z. The descriptive sensitivity grid is not re-run.
+  Power gates as registered (post-dedup n >= 300 on full train). The paired n under each baseline
+  (events that have a baseline) is reported beside it. The buffered bands cost events near period
+  edges, most for experiment 7, whose buffer is B = 840h.
+Report: old (legacy) and new (buffered) side by side for every cell: paired n, diff, the clustered CI
+at the registered alpha, net at c1 and c2, and both halves. For each experiment, state whether the
+verdict changes.
+Status of the result: once the fix is adopted, the corrected re-measurement is the record for these
+experiments' verdicts and eligibility, just as amendment 1a made the recomputation of experiment 1
+the record. A verdict reached under the legacy baseline may be cited only together with its
+corrected re-measurement. The legacy results stay in the experiments log as history. The
+re-measurement consumes no budget slot (same hypotheses, corrected measurement).
+
+### 10g. Experiments not re-run — 1, 2, 3, 5, 6, 8, 9 (5m and 15m modes)
+Operator's text (verbatim): "Short-horizon experiments (1, 2, 3, 5, 6, 9) need not be re-run, but
+say so explicitly and give the reasoning from the horizon/window ratio." Experiment 8
+(legacy_dipbuy_loose, 5m, 1h/6h) is in the same position and is treated the same way.
+Reasoning: the legacy bias is about M × H / (2W) (10b). At these experiments' decision horizons the
+factor is at most 0.042 (6h against W = 72h). That is a fifth of the 72h factor (0.214), and under a
+third of the 48h factor (0.143), of the 1h and 4h modes. Its sign is known:
+  - For the dip signals (experiments 1, 5 and 8, and both of experiment 6's populations), pre-event
+    draws depress the baseline. The correction therefore LOWERS their diffs and cannot turn their
+    FAILs into PASSes.
+  - For the up-move signals (2, 3, 9), it RAISES their diffs, by at most M × H / (2W).
+Descriptive check, registered here and computed after the gate, with no decision weight. For each of
+the seven experiments: M = the events' mean trailing log price change into entry over min(D, W),
+minus the same quantity averaged over each event's legacy ±W pool. The implied correction
+M × H / (2W) at each decision horizon is set against that experiment's margin to its PASS bar.
+
+### 10h. Code
+- backtest/event_study.py gains three flags:
+  - --baseline-mode {legacy, buffered}: default legacy until 10e adopts the fix, then buffered;
+  - --defining-lookback-hours: D = 0 modules only;
+  - --out-tag: labels the legacy re-runs, so earlier scorers' newest-run selection is undisturbed.
+- Run metadata records the mode, D, B and L. Buffered output directories carry a _bufD<D>h tag, and
+  buffered dumps add a `side` column (−1 before, +1 after). Legacy outputs stay byte-identical.
+- Every signal module declares DEFINING_LOOKBACK_HOURS.
+- backtest/baseline_bias.py computes G1. backtest/amend10_score.py writes the gate report and the
+  re-measurement report.
+- Tests cover:
+  - the buffered geometry: no draw within B, equal counts per side, mirror truncation, and no
+    baseline when a band is empty;
+  - legacy mode unchanged;
+  - every module declares D;
+  - the exact bias equals a brute-force average on synthetic data.

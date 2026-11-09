@@ -1397,6 +1397,17 @@ tested: momentum/continuation (exps 2–4) and mean reversion (exps 1, 5). It is
 NOT a licence to invert any of them; each inversion is a new hypothesis
 requiring its own registration.
 
+*Note added 2026-11-09 (amendment 10, check 10g; the paragraph above stands as
+written).* For the up-move signals, part of this pattern is the look-back
+artefact of the legacy baseline, the third baseline defect. Its size grows with
+the horizon H, and that alone produces underperformance that grows with
+horizon. Corrected for it, experiment 2's 6h diff goes from −0.205% to about
++0.09%, and experiment 3's from −0.315% to about −0.17%. Experiments 4 and 7,
+the long-horizon continuation signals, are not yet measured: the baseline
+registered to measure them failed its gate, and at their 48–72h horizons the
+artefact's factor H / 2W is three to five times its 6h value. Until they are
+measured, the pattern is not evidence of a market property.
+
 What experiment 5 adds to that picture is *why* the mean is negative in at
 least one case: not a uniformly bad entry, but a mildly positive median paired
 with a fat left tail (median MAE −2.28% against median MFE +1.97%, mean MAE
@@ -1446,3 +1457,200 @@ loses significance.
 A look-back-free baseline, for example forward-only draws, should be
 registered before the next experiment whose signal conditions on the prior
 move, in either direction.
+
+---
+
+## Amendment 10 — buffered two-sided baseline: gate FAILED, not adopted (2026-11-09)
+
+**Registered before implementing** — `docs/backtest_preregistration.md`
+amendment 10, written 2026-11-09 14:41 UTC, before the engine change, before any
+run under it, and before any number its gate uses existed. It was written
+*after* the legacy-baseline results of experiments 4, 7 and 10 were known; its
+section 10a says so. Two choices the operator's specification left open were
+settled with the operator before it was written:
+- the gate's "|mean| well under 0.1%" became an exact design-bias test (G1);
+- the excluded zone is mirrored on both sides of the event.
+
+**The defect: the program's third baseline-validity defect**, recorded here
+beside the other two.
+1. The ±6h event-keyed exclusion (amendment 1a; "Methodology correction"
+   above). It conditioned the pool on the future and fabricated edge for up-move
+   signals.
+2. iid inference (amendments 4b and 4c-bis; experiment 6). It treated one
+   market-wide cascade as dozens of independent observations.
+3. Look-back overlap (this amendment). The ±W pool that 1a adopted keeps
+   draws whose forward windows overlap the event's defining move. Down-move
+   signals get a depressed baseline, up-move signals an inflated one.
+   - Size: about M × H / (2W), where M is the event's excess move into entry.
+   - H / (2W) is at most 0.042 in the 5m/15m modes (6h, W = 3d). In the 1h/4h
+     modes (W = 7d) it is 0.071, 0.143 and 0.214 at 24h, 48h and 72h.
+   - Experiment 10 long at 72h: M = −1.67%, so the bias is about +0.36% of
+     its +1.36% diff.
+
+**The fix tested: `--baseline-mode buffered`.**
+- Every draw within B = D + H of the event is excluded, mirrored on both sides.
+- 10 + 10 draws come from two equal bands beyond that buffer. Each band is as
+  long as the timeframe's half-window, and both are shortened equally near data
+  edges.
+- D is each signal's new `DEFINING_LOOKBACK_HOURS` (amendment 10d): 0 for the
+  nulls, 72h for funding_carry, 200h for trend_pullback_4h and 768h for
+  breakout_retest_4h.
+
+Reproduce:
+- The 15 engine runs: `python -m backtest.amend10_runs`. It runs one process
+  at a time, and the five legacy re-runs must reproduce their recorded runs
+  exactly. `--dry-run` lists the commands. Buffered runs need
+  `--i-understand-buffered-failed-gate` (see the decision below); the runner
+  passes it.
+- G1: `python -m backtest.baseline_bias`.
+- The gate report: `python -m backtest.amend10_score --gate-only` writes
+  `backtest/output/amend10_gate.txt`. 10g: `--short-only` writes
+  `amend10_short.txt`.
+
+The 15 engine runs went one process at a time: 8–44 s and 259–469 MB peak each,
+and none was killed. One extra reproduction check, of `null_random_1h_long`,
+was first run without experiment 10's `--mfe-mae` flags. That was my mistake;
+it was re-run with the recorded flags and the wrong output deleted. A second
+scorer run, meant only to refresh the gate report's summary wording, was stopped
+by host memory pressure. The gate numbers below come from the first, complete
+gate run. 10g was then run on its own, in the operator's terminal.
+
+**Amendment 1b — legacy mode is unchanged: PASS.** `null_random`,
+`null_random_4h` and `null_random_15m`, plus both 1h nulls as an extra check,
+reproduce their recorded runs exactly under `--baseline-mode legacy`: counts,
+diffs and CIs, with identical event and baseline dumps.
+
+**G1 — exact design bias under random entry: FAIL.** Every eligible bar is
+treated as an event, with full band means and no sampling, so each cell is one
+exact number with no noise. 51 of the 68 buffered cells are at or above 0.05%.
+Legacy is under 0.05% in every cell; its largest is +0.043%. Long side shown;
+the short side mirrors it exactly, because a short's total return is minus the
+long's.
+
+| configuration | D | full 48h / 72h | half1 48h / 72h | half2 48h / 72h | legacy 72h full / h1 / h2 |
+|---|---|---|---|---|---|
+| 5m (null_random's mode) | 0 | 6h +0.0005% | — | — | 6h +0.0010% |
+| 15m | 0 | 6h +0.0015% | — | — | 6h +0.0009% |
+| 1h long + funding | 0 | −0.054 / **−0.110** | −0.094 / −0.129 | −0.224 / −0.270 | +0.014 / −0.006 / +0.041 |
+| 1h long + funding | 72h | −0.106 / −0.196 | −0.295 / −0.539 | −0.244 / −0.265 | same |
+| 4h long | 0 | −0.044 / **−0.101** | −0.073 / −0.112 | −0.208 / −0.243 | +0.017 / −0.003 / +0.043 |
+| 4h long | 200h | −0.122 / −0.172 | −0.277 / −0.404 | +0.041 / +0.141 | same |
+| 4h long | 768h | −0.326 / −0.563 | −0.634 / −1.100 | −1.959 / **−2.817** | same |
+
+(%, buffered bias. The 24h cells fail too in most halves; see the gate report.)
+The 5m and 15m modes pass easily. Every long-horizon configuration fails, even
+D = 0, where the buffer is just the 72h horizon.
+
+**G2 — named nulls: PASS, but only because they are noisy.** Every buffered
+null's hour-clustered CI95 straddles 0. On the same events the two baselines
+differ by about what G1 predicts, so the engine's own buffered sampling
+confirms G1 independently:
+
+| null | D | change at 48h | change at 72h | G1 prediction at 72h |
+|---|---|---|---|---|
+| `null_random_1h_long` | 0 | −0.136% [−0.274, −0.002] | −0.229% [−0.415, −0.056] | −0.124% |
+| `null_random_1h_long` | 72h | −0.212% [−0.405, −0.027] | −0.268% [−0.524, −0.017] | −0.210% |
+| `null_random_1h_short` | 72h | +0.061% [−0.130, +0.250] | +0.125% [−0.110, +0.371] | +0.210% |
+| `null_random_4h` (exp-4 flags) | 0 | −0.029% [−0.190, +0.130] | −0.119% [−0.344, +0.091] | −0.118% |
+| `null_random_4h` (exp-7 flags) | 768h | −0.372% [−0.610, −0.142] | −0.605% [−0.925, −0.278] | −0.580% |
+
+(change = buffered − legacy on the same events, hour-clustered CI95;
+prediction = buffered − legacy G1 bias, full period.) Nine of the 29 buffered
+null cells read |mean| ≥ 0.1%, the largest −0.45% (experiment-7 flags, 72h).
+The legacy 1h long null already read +0.23% at 48h. So the operator's literal
+criterion would have failed as well.
+
+**Decision: NOT ADOPTED**, under the registered rule (10e).
+- Legacy stays the engine default. `--baseline-mode buffered` stays only to
+  reproduce this gate. At the operator's instruction, since a warning is not
+  enough for an instrument that failed its gate, the engine refuses it unless
+  `--i-understand-buffered-failed-gate` is also given. `process_coin` likewise
+  raises unless `allow_failed_baseline=True`.
+- 10f was not run. Experiments 4, 7 and 10 were not re-measured, and their
+  registered verdicts stand as recorded under the legacy baseline.
+- Nothing is nominated, and the holdout stays sealed.
+
+**Why it failed — post-hoc diagnostic, NOT registered**
+(`backtest/amend10_posthoc.py`, written after the gate result).
+
+The legacy ±W baseline is unbiased under random entry only on average. Each
+event's own bias is far from zero. For example, legacy reads +1.5% at 72h over
+the 1h-long events near period edges and −0.07% over the rest. These pieces
+cancel only because every bar is drawn about as often as it appears as an
+event.
+
+The buffered design breaks that balance in two ways:
+- **Distance.** Its draws sit B to B + L from the event: 3–10 days for D = 0,
+  35–42 days for experiment 7. Take only the events whose bands are full
+  length. Buffered still reads −0.27% at 72h for 1h long with D = 0, and −0.79%
+  for 4h with D = 768h. Legacy on the same events reads −0.07% and +0.06%. The
+  train window's drift changes too much over weeks to cancel.
+- **Edges.** No event can sit within B of a period edge, a listing or a
+  coin's last bar, yet draws reach right up to those points. The shortened-band
+  events near edges carry −4.0% to +2.6% at 72h.
+
+Both effects grow with B, so D = 768h fails worst. The 5m and 15m modes pass
+because their B (6h) and L (3d) are short compared with how fast the drift
+changes.
+
+The lesson: excluding the look-back means drawing the baseline from other
+times, and in this train window other times are different. A design that moves
+its draws away from the event must match time some other way. One option is
+draws at the same hour from other coins; another is an explicit drift
+correction. Either must pass this same exact-bias gate before use, and it would
+be a new amendment.
+
+**What this leaves for experiments 4, 7 and 10.** The defect is real and has
+no remedy yet.
+- **Experiment 10 (contrarian).** The legacy baseline inflates its diffs. The
+  post-hoc look-back split is still the only measurement of how much. Against
+  draws entered at or after the event, the long's diff is +1.07% with a CI that
+  includes 0, and the short's is +0.08%. The long's registered PASS stands,
+  with that caveat and the recommendation against nomination.
+- **Experiments 4 and 7 (continuation).** The legacy baseline deflates their
+  diffs, by an amount not measured. Their FAILs stand as registered. How far a
+  valid baseline would move them is an open question, and the reason to try
+  another design.
+
+**10g — the short-horizon experiments (1, 2, 3, 5, 6, 8, 9) need no re-run.**
+The legacy bias is about M × H / (2W). At their decision horizons H / (2W) is
+at most 0.042 (6h against W = 3d). That is a fifth of the 1h/4h modes' 72h
+factor (0.214), and under a third of their 48h factor (0.143). The sign is
+known in each case:
+- For the dip signals (experiments 1, 5, 8, and both of experiment 6's
+  populations) pre-event draws depress the baseline. A correction would lower
+  their diffs, so it cannot turn their FAILs into PASSes.
+- For the up-move signals (2, 3, 9) a correction would raise their diffs, by
+  at most M × H / (2W).
+Experiment 8 was not in the operator's list but is in the same position, so it
+is included.
+
+The registered descriptive check measures M for each experiment from its
+recorded events (`backtest/output/amend10_short.txt`). M is the events' trailing
+log price change into entry over min(D, W), minus its mean over the event's
+legacy ±W pool. The corrected diff is about the recorded diff + M × H / (2W),
+with H / (2W) = 0.0069 at 1h and 0.0417 at 6h. Raw diffs against the legacy
+baseline, in %:
+
+| exp | signal | kind | M | 1h: recorded → corrected | 6h: recorded → corrected | can the verdict flip? |
+|---|---|---|---|---|---|---|
+| 1 | `legacy_dipbuy` (calibration) | dip | −1.64% | +0.089 → +0.078 | +0.110 → +0.042 | no: the correction lowers it |
+| 2 | `breakout_24h` | up | +7.07% | +0.026 → +0.075 | **−0.205 → +0.089** | no: reaching c2 at 6h needs at least +0.41 pt; the correction is +0.29 |
+| 3 | `rel_strength_btc` | up | +3.40% | −0.053 → −0.029 | **−0.315 → −0.173** | no: needs at least +0.48 pt; the correction is +0.14 |
+| 5 | `extreme_dip_5m` | dip | −0.24% | −0.124 → −0.126 | −0.372 → −0.382 | no: lowers |
+| 6 | `extreme_dip_liq` A | dip | −4.90% | +0.706 → +0.672 | −0.603 → −0.807 | no: lowers A, and lowers A−B by about 0.03 pt at 1h |
+| 6 | `extreme_dip_liq` B | dip | −0.40% | +0.211 → +0.208 | −0.081 → −0.097 | (comparison population) |
+| 8 | `legacy_dipbuy_loose` | dip | −1.89% | +0.023 → +0.010 | +0.107 → +0.028 | no: lowers |
+| 9 | `ema_cross_15m` | up | +0.42% | −0.024 → −0.021 | +0.001 → +0.018 | no: needs at least +0.18 pt; the correction is +0.02 |
+
+"At least" because the distance to c2 is measured from the iid CI95 lower
+bound, the narrowest interval each run has; a clustered bound sits lower. The
+15m corrections are at most 0.012 pt. No verdict among the seven can change, so
+none is re-run. Two readings follow from the table:
+- For the up-move signals the artefact is not small at 6h. It accounts for all
+  of experiment 2's 6h underperformance (−0.205% to about +0.09%) and almost
+  half of experiment 3's.
+- For the dip-buy family it removes most of the positive but sub-cost 6h diff:
+  experiment 1 goes from +0.110 to about +0.04, experiment 8 from +0.107 to about
+  +0.03. That is the mechanism the experiment-10 write-up suspected.
+These are estimates from the M × H / (2W) approximation, not re-measurements.

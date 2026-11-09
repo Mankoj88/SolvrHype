@@ -60,6 +60,36 @@ BASELINE EXCLUSION — WHY THERE IS NONE BY DEFAULT (measured 2026-07-28):
     which dilutes a real effect slightly — an error toward the NULL, the safe
     direction for a program hunting for edge. --baseline-exclusion-hours
     reproduces the biased variant for diagnostics only.
+
+BASELINE MODES (amendment 10, 2026-11-09) — the third baseline defect:
+    "legacy" is the pool above: K uniform draws within +/-W of the event. It
+    is neutral for random entries but NOT for a signal that conditions on the
+    move into the event. A draw placed before the event has a forward window
+    that overlaps the event's defining move (and, just after the event, the
+    event's own forward window), so it carries that move into the baseline.
+    Down-move signals get a depressed baseline and up-move signals an
+    inflated one. The bias is about M x H / (2W), with M the event's excess
+    move over its defining window, so it matters at 24-72h horizons and
+    hardly at 15m-6h.
+    "buffered" (--baseline-mode buffered) was registered to remove it. Let D
+    be the signal's DEFINING_LOOKBACK_HOURS, H the longest horizon of the run,
+    and B = D + H. Every draw with |s - t| <= B is excluded, MIRRORED on both
+    sides so the draws stay symmetric about t and a linear drift trend
+    cancels. Then K/2 draws come from each of two equal bands, [t-B-L', t-B)
+    and (t+B, t+B+L'], with L' = the timeframe's baseline half-window,
+    truncated equally on both sides near the data's edges. Draws must have
+    their full H-window inside the data. The event set is identical in both
+    modes.
+    IT FAILED ITS VALIDATION GATE and is NOT adopted (amendment 10e,
+    backtest/output/amend10_gate.txt). Under random entry the exact design
+    bias is up to 2.8% at 48-72h. The legacy window's bias cancels across
+    events only because every bar is drawn about as often as it is an event.
+    Draws placed 3-42 days away, with no events allowed near any edge, break
+    that balance, and the train window's drift changes over weeks. Kept only
+    to reproduce the gate: the engine REFUSES --baseline-mode buffered unless
+    --i-understand-buffered-failed-gate is also given (process_coin likewise
+    needs allow_failed_baseline=True). Legacy stays the default and
+    reproduces every run.
   * PERIOD GUARD: default runs read ONLY the pre-registered TRAIN window
     (docs/backtest_preregistration.md). Anything later requires --holdout AND
     --i-understand-single-use together.
@@ -130,6 +160,13 @@ BASELINE_WINDOW_MS = 3 * 86_400_000
 # bars biases the baseline, so the honest matched-random baseline uses none.
 # Retained as a CLI knob purely to reproduce/diagnose the biased variant.
 DEFAULT_BASELINE_EXCLUSION_HOURS = 0.0
+
+# Baseline sampling mode (amendment 10). "legacy" = K uniform draws within
+# +/-W (amendment 1a); "buffered" = the mirrored buffer of amendment 10c. The
+# default followed the amendment-10 gate, which FAILED (2026-11-09): buffered is
+# NOT adopted and stays available only to reproduce that gate.
+BASELINE_MODES = ("legacy", "buffered")
+DEFAULT_BASELINE_MODE = "legacy"
 
 # Pre-registered split (docs/backtest_preregistration.md — LOCKED, immutable).
 TRAIN_START = pd.Timestamp("2025-08-01 00:00:00", tz="UTC")
@@ -358,6 +395,45 @@ def universe_mask(df5: pd.DataFrame, native_index: pd.DatetimeIndex, tf: str,
     return vals >= min_vol          # NaN compares False -> out of universe
 
 
+def entry_executable(times: np.ndarray, opens: np.ndarray, bar_ms: int,
+                     max_entry_gap_ms: int) -> np.ndarray:
+    """True where bar i has an executable entry: the next bar opens within
+    max_entry_gap_ms of bar i's close, at a positive price (baseline pool rule)."""
+    n = len(times)
+    has_entry = np.zeros(n, dtype=bool)
+    if n > 1:
+        has_entry[:-1] = ((times[1:] - (times[:-1] + bar_ms))
+                          <= max_entry_gap_ms) & (opens[1:] > 0)
+    return has_entry
+
+
+def buffered_bands(event_t: np.ndarray, pool_times: np.ndarray, buffer_ms: int,
+                   band_ms: int, s0_ms: int, s1_ms: int):
+    """Mirror-symmetric baseline bands of amendment 10c, as index ranges.
+
+    For each event time t (bar open, ms), with B = buffer_ms:
+        before = [t - B - L', t - B)    after = (t + B, t + B + L']
+        L' = min(band_ms, (t - B) - s0_ms, s1_ms - (t + B))
+    so the two bands are mirror images about t, equally truncated near the
+    data's edges (s0 = earliest possible pool bar, s1 = latest pool bar whose
+    full horizon window fits). `pool_times` must be sorted ascending.
+    Returns (b_lo, b_hi, a_lo, a_hi, l_eff): pool_times[b_lo:b_hi] is the
+    before band and pool_times[a_lo:a_hi] the after band. Both are empty
+    where L' <= 0.
+    """
+    t = np.asarray(event_t, dtype=np.int64)
+    l_eff = np.minimum(np.minimum(np.int64(band_ms), (t - buffer_ms) - s0_ms),
+                       s1_ms - (t + buffer_ms))
+    ok = l_eff > 0
+    b_lo = np.searchsorted(pool_times, t - buffer_ms - l_eff, side="left")
+    b_hi = np.searchsorted(pool_times, t - buffer_ms, side="left")
+    a_lo = np.searchsorted(pool_times, t + buffer_ms, side="right")
+    a_hi = np.searchsorted(pool_times, t + buffer_ms + l_eff, side="right")
+    b_hi = np.where(ok, b_hi, b_lo)
+    a_hi = np.where(ok, a_hi, a_lo)
+    return b_lo, b_hi, a_lo, a_hi, l_eff
+
+
 def dedup_first_of_cluster(event_times: np.ndarray, dedup_ms: int) -> np.ndarray:
     """Boolean mask keeping the FIRST event of each cluster: once an event is
     accepted, later events on the same coin are suppressed until `dedup_ms`
@@ -415,16 +491,31 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
                  baseline_window_ms: int = BASELINE_WINDOW_MS,
                  horizon_order: list[str] | None = None,
                  mfe_mae_window_ms: int = 0, variant: str | None = None,
-                 direction: str = "long", funding: bool = False):
+                 direction: str = "long", funding: bool = False,
+                 baseline_mode: str = "legacy", defining_lookback_ms: int = 0,
+                 allow_failed_baseline: bool = False):
     """Full event-study pass for one coin. Returns a dict of light arrays
     (events + matched baseline returns) or None; frames are freed on return
     so peak memory stays one coin's worth.
+
+    `baseline_mode` "legacy" draws K uniform bars within +/-baseline_window_ms.
+    "buffered" (amendment 10c) excludes every draw within D + H of the event,
+    on both sides, with D = defining_lookback_ms and H the longest horizon. It
+    then draws K/2 from each of two mirror bands of length baseline_window_ms
+    beyond that buffer. Buffered FAILED its amendment-10 gate, so it raises
+    unless allow_failed_baseline=True (reproduction of that failure only).
 
     `tf` is the signal's native timeframe: events, entry and forward returns
     are measured on that grid, while universe membership always comes from 5m
     volume (see universe_mask). `direction` sets the position's price-return
     sign for events AND baseline draws; `funding` (signal NEEDS_FUNDING) adds
     hour-by-hour funding accrual to both, making `ret` the total return."""
+    if baseline_mode not in BASELINE_MODES:
+        raise ValueError(f"baseline_mode {baseline_mode!r} not in {BASELINE_MODES}")
+    if baseline_mode == "buffered" and not allow_failed_baseline:
+        raise ValueError("baseline_mode='buffered' FAILED its amendment-10 validation gate "
+                         "and is not adopted; pass allow_failed_baseline=True only to "
+                         "reproduce that failure")
     horizon_order = horizon_order or HORIZON_SETS[tf]
     bar_ms = TF_MS[tf]
     df5 = load_tf(coin, "5m", period_end_exclusive)
@@ -491,10 +582,7 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     # event-keyed neighbourhood exclusion — see the module docstring: excluding
     # bars near events strips the pool of the run-up returns and fabricates
     # edge. excl_ms > 0 reproduces that biased variant for diagnostics only.
-    has_entry = np.zeros(n, dtype=bool)
-    if n > 1:
-        has_entry[:-1] = ((times[1:] - (times[:-1] + bar_ms))
-                          <= max_entry_gap_ms) & (opens[1:] > 0)
+    has_entry = entry_executable(times, opens, bar_ms, max_entry_gap_ms)
     near_event = np.zeros(n, dtype=bool)
     all_sig_times = times[sig]
     if excl_ms > 0 and len(all_sig_times):
@@ -509,16 +597,41 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     pool_times = times[pool_all]
 
     coin_key = zlib.crc32(coin.encode("utf-8"))
-    picks, pick_counts = [], []
-    for m_i, e_i in enumerate(event_idx):
-        lo = np.searchsorted(pool_times, times[e_i] - baseline_window_ms, side="left")
-        hi = np.searchsorted(pool_times, times[e_i] + baseline_window_ms, side="right")
-        pool = pool_all[lo:hi]
-        take = min(k_baseline, len(pool))
-        if take:
-            rng = np.random.default_rng([seed, coin_key, m_i])
-            picks.append(rng.choice(pool, size=take, replace=False))
-        pick_counts.append(take)
+    picks, pick_counts, sides = [], [], []
+    n_band_truncated = 0
+    if baseline_mode == "buffered":
+        # Amendment 10c. Draws need their full H-window inside the data, and
+        # the bands mirror each other about the event (equal span, equal count).
+        h_max_ms = max(HORIZONS_MS[h] for h in horizon_order)
+        buffer_ms = int(defining_lookback_ms) + h_max_ms
+        s0_ms = max(start_ms, int(times[0]))
+        s1_ms = int(times[-1]) - h_max_ms
+        pool_b = pool_all[times[pool_all] <= s1_ms]
+        b_lo, b_hi, a_lo, a_hi, l_eff = buffered_bands(
+            times[event_idx], times[pool_b], buffer_ms, baseline_window_ms,
+            s0_ms, s1_ms)
+        n_band_truncated = int(((l_eff > 0) & (l_eff < baseline_window_ms)).sum())
+        half = k_baseline // 2
+        for m_i in range(len(event_idx)):
+            k = int(min(half, b_hi[m_i] - b_lo[m_i], a_hi[m_i] - a_lo[m_i]))
+            if k > 0:
+                rng = np.random.default_rng([seed, coin_key, m_i])
+                before = rng.choice(pool_b[b_lo[m_i]:b_hi[m_i]], size=k, replace=False)
+                after = rng.choice(pool_b[a_lo[m_i]:a_hi[m_i]], size=k, replace=False)
+                picks.append(np.concatenate([before, after]))
+                sides.append(np.concatenate([np.full(k, -1, dtype=np.int64),
+                                             np.full(k, 1, dtype=np.int64)]))
+            pick_counts.append(2 * max(k, 0))
+    else:
+        for m_i, e_i in enumerate(event_idx):
+            lo = np.searchsorted(pool_times, times[e_i] - baseline_window_ms, side="left")
+            hi = np.searchsorted(pool_times, times[e_i] + baseline_window_ms, side="right")
+            pool = pool_all[lo:hi]
+            take = min(k_baseline, len(pool))
+            if take:
+                rng = np.random.default_rng([seed, coin_key, m_i])
+                picks.append(rng.choice(pool, size=take, replace=False))
+            pick_counts.append(take)
     all_picks = (np.concatenate(picks) if picks
                  else np.array([], dtype=np.int64))
     b_rets, _, b_entry_t, b_entry_px, b_exit = forward_return_arrays(
@@ -573,7 +686,19 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
             "draws": {k: b_out[k] for k in ("pret", "fund", "fmiss", "fexp", "exit")},
         }
 
-    return {
+    base_draws = {
+        "time_ms": times[all_picks],
+        "entry_time_ms": b_entry_t,
+        "entry_px": b_entry_px,
+        "ret": b_out["ret"],
+        "event_ord": np.repeat(np.arange(len(event_idx)), pick_counts),
+    }
+    if baseline_mode == "buffered":
+        # -1 = drawn from the before band, +1 = the after band (amendment 10c)
+        base_draws["side"] = (np.concatenate(sides) if sides
+                              else np.array([], dtype=np.int64))
+
+    out = {
         "coin": coin,
         "n_sig_raw": n_sig_raw,
         "n_in_univ": n_in_univ,
@@ -595,15 +720,12 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
             # here feeds selection or statistics — so downstream studies can
             # give the baseline the SAME treatment as the events (e.g. the
             # maker-fill simulation of amendment 5).
-            "base_draws": {
-                "time_ms": times[all_picks],
-                "entry_time_ms": b_entry_t,
-                "entry_px": b_entry_px,
-                "ret": b_out["ret"],
-                "event_ord": np.repeat(np.arange(len(event_idx)), pick_counts),
-            },
+            "base_draws": base_draws,
         },
     }
+    if baseline_mode == "buffered":
+        out["n_band_truncated"] = n_band_truncated
+    return out
 
 
 # ------------------------------------------------------------------- stats
@@ -741,9 +863,18 @@ def build_summary(meta, diag, horizons, concentration, excursions=None,
     excl_h = a["baseline_exclusion_hours"]
     excl_s = ("no event-keyed exclusion (unbiased)" if excl_h <= 0
               else f"*** BIASED: excl +/-{excl_h}h of any signal bar ***")
-    L.append(f"baseline: K={a['k_baseline']} matched random in-universe "
-             f"{meta['timeframe']} bars/event, +/-{meta['baseline_window_days']}d "
-             f"same coin, {excl_s} | seed {a['seed']}")
+    bb = meta.get("baseline_buffered")
+    if bb:
+        L.append(f"baseline: BUFFERED (amendment 10c) — {bb['draws_per_side']} + "
+                 f"{bb['draws_per_side']} matched random in-universe {meta['timeframe']} "
+                 f"bars/event from two mirror bands of {bb['band_hours']:g}h beyond "
+                 f"|s - t| > B = D {bb['defining_lookback_hours']:g}h + H "
+                 f"{bb['h_max_hours']:g}h = {bb['buffer_hours']:g}h ({bb['d_source']}), "
+                 f"same coin, {excl_s} | seed {a['seed']}")
+    else:
+        L.append(f"baseline: K={a['k_baseline']} matched random in-universe "
+                 f"{meta['timeframe']} bars/event, +/-{meta['baseline_window_days']}d "
+                 f"same coin, {excl_s} | seed {a['seed']}")
     if meta["dedup_hours"] > 0:
         L.append(f"de-overlap: keep FIRST event per coin per "
                  f"{meta['dedup_hours']}h window")
@@ -890,6 +1021,25 @@ def main(argv=None):
                          "+/-N hours of any signal bar. Default 0 (off) — a "
                          "non-zero value biases the baseline downward for "
                          "up-move signals and fabricates edge; see module doc")
+    ap.add_argument("--baseline-mode", choices=BASELINE_MODES,
+                    default=DEFAULT_BASELINE_MODE,
+                    help="matched-baseline sampling (amendment 10): 'legacy' = K "
+                         "uniform draws within +/-window (the default); 'buffered' "
+                         "= draws within D+H of the event excluded on both sides, "
+                         "K/2 from each of two mirror bands beyond. Buffered FAILED "
+                         "its validation gate (amendment 10e), is NOT adopted, and "
+                         "refuses to run without --i-understand-buffered-failed-gate")
+    ap.add_argument("--i-understand-buffered-failed-gate", action="store_true",
+                    help="required with --baseline-mode buffered: acknowledges that "
+                         "the mode FAILED its amendment-10 gate (under random entry it "
+                         "fabricates a bias of up to 2.8%% at 48-72h) and is run only "
+                         "to reproduce that failure")
+    ap.add_argument("--defining-lookback-hours", type=float, default=None,
+                    help="buffered mode, NULL CONTROLS ONLY (modules declaring "
+                         "D = 0): run the null at another signal's D")
+    ap.add_argument("--out-tag", default=None,
+                    help="extra suffix for the output directory name (labels "
+                         "re-runs so other scorers' newest-run lookup is unaffected)")
     ap.add_argument("--coins", nargs="*", default=None,
                     help="optional coin subset (default: all parquets)")
     ap.add_argument("--sub-period", choices=sorted(SUB_PERIODS), default=None,
@@ -936,6 +1086,35 @@ def main(argv=None):
     baseline_window_days = (args.baseline_window_days
                             if args.baseline_window_days is not None
                             else DEFAULT_BASELINE_WINDOW_DAYS[tf])
+    # The buffered baseline FAILED its amendment-10 gate: refuse it unless the
+    # caller explicitly acknowledges that (reproduction of the failure only).
+    if args.baseline_mode == "buffered" and not args.i_understand_buffered_failed_gate:
+        ap.error("--baseline-mode buffered FAILED its validation gate (amendment 10e: "
+                 "under random entry it fabricates a bias of up to 2.8% at 48-72h) "
+                 "and is NOT adopted. It runs only to reproduce that failure, with "
+                 "--i-understand-buffered-failed-gate.")
+    if args.i_understand_buffered_failed_gate and args.baseline_mode != "buffered":
+        ap.error("--i-understand-buffered-failed-gate applies to --baseline-mode "
+                 "buffered only")
+    # Defining lookback D (amendment 10d): required by the buffered baseline.
+    module_d = getattr(signal_mod, "DEFINING_LOOKBACK_HOURS", None)
+    d_hours = None
+    if args.baseline_mode == "buffered":
+        if module_d is None:
+            ap.error(f"signal {args.signal} declares no DEFINING_LOOKBACK_HOURS; the "
+                     "buffered baseline needs it (amendment 10d)")
+        if args.defining_lookback_hours is not None:
+            if float(module_d) != 0.0:
+                ap.error("--defining-lookback-hours may override D only for modules "
+                         "declaring D = 0 (the null controls; amendment 10d)")
+            d_hours = float(args.defining_lookback_hours)
+        else:
+            d_hours = float(module_d)
+        if d_hours < 0:
+            ap.error("the defining lookback D must be >= 0")
+    elif args.defining_lookback_hours is not None:
+        ap.error("--defining-lookback-hours applies to --baseline-mode buffered only")
+    h_max_hours = max(HORIZONS_MS[h] for h in horizon_order) / 3_600_000
     # Optional one-shot hook for signals needing cross-coin reference data
     # (e.g. a BTC series): loaded once, under the SAME period truncation as
     # every per-coin frame, so a train run never reads a holdout row.
@@ -953,6 +1132,14 @@ def main(argv=None):
     dedup_ms = int(args.dedup_hours * 3_600_000)
     baseline_window_ms = int(baseline_window_days * 86_400_000)
     mfe_mae_window_ms = int(args.mfe_mae_hours * 3_600_000) if args.mfe_mae else 0
+    if excl_ms > 0 and args.baseline_mode == "buffered":
+        ap.error("--baseline-exclusion-hours is a legacy-mode diagnostic; it cannot be "
+                 "combined with --baseline-mode buffered")
+    if args.baseline_mode == "buffered":
+        print("WARNING: --baseline-mode buffered FAILED its validation gate "
+              "(amendment 10e): under random entry it fabricates a bias of up to "
+              "2.8% at 48-72h. NOT adopted — running only to reproduce that gate.",
+              file=sys.stderr)
     if excl_ms > 0:
         print("WARNING: --baseline-exclusion-hours > 0 biases the baseline "
               "(fabricates edge for up-move signals). Diagnostic use only.",
@@ -973,6 +1160,8 @@ def main(argv=None):
             "n_dropped_no_entry": 0, "n_events_final": 0,
             "n_events_no_baseline": 0, "n_coins_with_events": 0,
             "n_pre_dedup": 0, "n_deduped": 0}
+    if args.baseline_mode == "buffered":
+        diag["n_events_band_truncated"] = 0     # events whose bands were shortened
     # funding runs: per-component event values, per-event baseline means and
     # pooled draws, and missing-hour counts (events and draws)
     fcol = {k: {h: [] for h in horizon_order}
@@ -993,9 +1182,14 @@ def main(argv=None):
             seed=args.seed, max_entry_gap_ms=max_gap_ms, excl_ms=excl_ms,
             tf=tf, dedup_ms=dedup_ms, baseline_window_ms=baseline_window_ms,
             horizon_order=horizon_order, mfe_mae_window_ms=mfe_mae_window_ms,
-            variant=args.signal_variant, direction=direction, funding=funding)
+            variant=args.signal_variant, direction=direction, funding=funding,
+            baseline_mode=args.baseline_mode,
+            defining_lookback_ms=int(round((d_hours or 0.0) * 3_600_000)),
+            allow_failed_baseline=args.i_understand_buffered_failed_gate)
         if res is None:
             continue
+        if "n_band_truncated" in res:
+            diag["n_events_band_truncated"] += res["n_band_truncated"]
         diag["n_coins_processed"] += 1
         diag["n_signal_bars_raw"] += res["n_sig_raw"]
         diag["n_in_universe"] += res["n_in_univ"]
@@ -1044,6 +1238,8 @@ def main(argv=None):
                         extra_cols[f"fund_{h}"] = dr["fund"][h]
                         extra_cols[f"fmiss_{h}"] = dr["fmiss"][h]
                         extra_cols[f"exit_{h}"] = ms_to_ts(dr["exit"][h])
+                if "side" in bd:     # buffered mode only: legacy dumps unchanged
+                    extra_cols["side"] = bd["side"]
                 bd_rows.append(pd.DataFrame({
                     "coin": coin,
                     "event_ord": bd["event_ord"],
@@ -1135,7 +1331,21 @@ def main(argv=None):
         "engine": "backtest.event_study",
         "direction": direction,
         "funding_accrual": funding,
+        "baseline_mode": args.baseline_mode,
     }
+    if args.baseline_mode == "buffered":
+        meta["baseline_buffered"] = {
+            "defining_lookback_hours": d_hours,
+            "d_source": ("override (null control)" if args.defining_lookback_hours is not None
+                         else "signal module"),
+            "h_max_hours": h_max_hours,
+            "buffer_hours": d_hours + h_max_hours,
+            "band_hours": baseline_window_days * 24.0,
+            "draws_per_side": args.k_baseline // 2,
+            "rule": "amendment 10c: draws with |s - t| <= D + H excluded on both sides; "
+                    "k = min(K/2, n_before, n_after) from each mirror band "
+                    "[t-B-L', t-B) and (t+B, t+B+L']; draw windows inside the data",
+        }
     if funding:
         meta["funding_convention"] = (
             "positive rate = longs pay shorts (Hyperliquid docs, verified "
@@ -1148,6 +1358,10 @@ def main(argv=None):
     # Full-period runs keep the plain {run_timestamp} dir; sub-period runs are
     # tagged so the six-run grid stays readable on disk.
     tag = "".join(f"_{t}" for t in (args.signal_variant, args.sub_period) if t)
+    if args.baseline_mode == "buffered":
+        tag += f"_bufD{d_hours:g}h"
+    if args.out_tag:
+        tag += f"_{args.out_tag}"
     outdir = OUTPUT_ROOT / signal_name / (run_ts + tag)
     outdir.mkdir(parents=True, exist_ok=True)
     results = {"meta": meta, "diag": diag, "horizons": horizons,

@@ -51,6 +51,9 @@ import pandas as pd
 TIMEFRAME = "1h"
 NEEDS_FUNDING = True
 PARAMS = {"funding_threshold": 0.00005}
+# Defining lookback D (amendment 10d): 72h, set by the operator — the selloff
+# (or rally) that drives funding to an extreme before the signal hour.
+DEFINING_LOOKBACK_HOURS = 72
 
 
 def fires(df_1h: pd.DataFrame | None, df_funding: pd.DataFrame | None,

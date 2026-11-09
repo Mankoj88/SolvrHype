@@ -4,6 +4,14 @@ Each module exposes:
     SIGNAL_NAME: str
     PARAMS: dict     (frozen; mirrors its source config, never re-tuned here)
     compute(df_5m, df_1h, df_4h) -> pd.Series[bool] on df_5m.index
+    DEFINING_LOOKBACK_HOURS: float   (amendment 10d) the longest window, in
+                     hours, that the definition reads back from the signal
+                     bar, as declared by its parameters (EMA/ATR: span x bar
+                     width; data-hygiene history minimums excluded). 0 for the
+                     null controls. The buffered baseline excludes every
+                     draw within D + H of the event (H = the longest horizon).
+                     That baseline failed its amendment-10 gate and is not
+                     adopted; D stays declared for any future design.
 
 Optional:
     TIMEFRAME = "4h"     -> the signal's NATIVE grid (default "5m"). compute()

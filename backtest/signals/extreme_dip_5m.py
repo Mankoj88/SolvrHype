@@ -59,6 +59,8 @@ import numpy as np
 import pandas as pd
 
 SIGNAL_NAME = "extreme_dip_5m"
+# Defining lookback D (amendment 10d): the 30-day z-score window of 1h returns.
+DEFINING_LOOKBACK_HOURS = 30 * 24 + 1       # 721h
 TIMEFRAME = "5m"
 
 PARAMS = {

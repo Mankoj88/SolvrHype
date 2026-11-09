@@ -51,6 +51,8 @@ from __future__ import annotations
 import pandas as pd
 
 SIGNAL_NAME = "trend_pullback_4h"
+# Defining lookback D (amendment 10d): the EMA50 window, 50 x 4h.
+DEFINING_LOOKBACK_HOURS = 200
 TIMEFRAME = "4h"
 
 PARAMS = {

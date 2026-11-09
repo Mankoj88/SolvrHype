@@ -43,6 +43,8 @@ from __future__ import annotations
 import pandas as pd
 
 SIGNAL_NAME = "breakout_24h"
+# Defining lookback D (amendment 10d): the prior-24h high and volume window.
+DEFINING_LOOKBACK_HOURS = 24
 
 PARAMS = {
     "lookback_hours": 24,
