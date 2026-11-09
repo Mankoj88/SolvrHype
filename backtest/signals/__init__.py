@@ -16,6 +16,20 @@ Optional:
                             backtest/aggregate_15m.py); horizons 1h/6h, entry
                             gap 45m, baseline +/-3d. compute() additionally
                             receives `df_15m=` and returns on df_15m.index.
+    TIMEFRAME = "1h"     -> same, on 1h bars (amendment 9b); horizons
+                            24h/48h/72h, entry gap 180m, baseline +/-7d.
+                            compute() returns on df_1h.index.
+
+    DIRECTION = "short"  -> position price return is -log(exit/entry), and the
+                            matched baseline draws are shorts too (default
+                            "long"; amendment 9b).
+    NEEDS_FUNDING = True -> compute() receives `df_funding=` (the coin's hourly
+                            settlements from agg/funding_1h, truncated to the
+                            period; a missing hour is NO DATA, never filled),
+                            and every position — event and baseline draw — is
+                            scored on TOTAL return = price + funding accrued
+                            hour by hour at each settlement's own rate.
+                            Positive rate = longs pay shorts (docs-verified).
 
     NEEDS_VARIANT = True -> compute() is called with an extra `variant=`
                             keyword carrying --signal-variant. Used by

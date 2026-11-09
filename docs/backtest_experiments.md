@@ -860,6 +860,97 @@ All nine cells are negative at both horizons; no cell is anywhere near the
 
 ---
 
+## Experiment 8 — `legacy_dipbuy_loose` (multiplicity budget: 7 of N)
+
+*Write-up added 2026-11-09 from the committed scorer's report
+(`backtest/output/exp8_report.txt`) and the three run logs; nothing was
+re-run or re-scored for it.*
+
+**Registered before running** — `docs/backtest_preregistration.md` amendment
+6a, committed (f9a08f4) before any run of this signal, together with its
+scorer and signal tests. Numbering: the operator named it "experiment 8"; it
+is the 7th budgeted hypothesis (slot 7), and it ran before experiment 7.
+
+> PASS = at 1h OR 6h (all four conditions at the SAME horizon):
+> (i) full-train raw diff > 0 with the CLUSTERED CI95 excluding 0;
+> (ii) full-train net-of-cost diff at c2 = 0.15% > 0 (raw diff minus 0.0015);
+> (iii) raw diff > 0 in BOTH train halves, each from its own --sub-period run;
+> (iv) full-train events/day >= 5.
+> FAIL = anything else. No re-tuning after results, no post-hoc
+> sign-flipping, no substitution of the iid interval for the clustered one.
+
+Motivation (registered): in live logs the legacy gate's two
+momentum-confirmation conditions (`stoch_xover`, `macd_turn`) reject 20/20
+otherwise-qualifying candidates. Does the gate *without* them have a tradeable
+edge over a matched random entry? A new hypothesis (a relaxed gate) in the
+direction of experiment 1's positive-but-sub-cost raw diff — not an inversion.
+
+Signal: `legacy_dipbuy` with conditions 4 and 5 dropped — close < EMA60,
+EMA10 < EMA60, green bar, 1–10 volume bursts (> 1.5× the window mean) in the
+72 bars before t, plus the unchanged data-sufficiency rule and funding
+minute-of-hour veto. Engine settings identical to experiment 1: 5m native,
+horizons 15m/1h/6h, K = 20 same coin ±3d, **no de-overlap**, c2 = 0.0015,
+seed 42, decision CI clustered by UTC-hour (2000 iters).
+
+Reproduce:
+`python -m backtest.event_study --signal legacy_dipbuy_loose --dump-baseline`,
+`python -m backtest.event_study --signal legacy_dipbuy_loose --sub-period half1|half2`,
+then `python -m backtest.exp8_score`. Run 2026-10-27 at commit f9a08f4. No
+engine code changed for this experiment (the engine was last changed by the
+execution study, 668ee93, after which both nulls reproduced to the digit), so
+amendment 1b was not triggered.
+
+**Event counts.** Full train: signal fired 853,947 → in-universe 387,745 →
+**387,722 events** (23 without an executable entry), **1,595.56/day**, 197
+coins, top-5 share 6.5% (TRUMP, UNI, LTC, SUI, SPX). Half1 218,717
+(1,792.76/day), half2 169,005 (1,396.74/day). Dropping the two conditions
+multiplies the event rate by 11.7× against experiment 1 (136.05/day).
+
+Experiment-8 rows decide; experiment-1 rows are **descriptive only**, scored
+by the same code from its existing `--dump-baseline` run (its FAIL stands):
+
+| signal | h | raw diff | CI95 clustered (decision) | CI95 iid (ref) | net @c2 | half1 | half2 |
+|---|---|---|---|---|---|---|---|
+| `legacy_dipbuy_loose` | 15m | +0.0035% | [−0.0064, +0.0130] | [−0.0026, +0.0090] | −0.1465% | −0.0002% | +0.0077% |
+| `legacy_dipbuy_loose` | **1h** | +0.0227% | [−0.0449, +0.0833] | [+0.0160, +0.0296] | −0.1273% | +0.0246% | +0.0197% |
+| `legacy_dipbuy_loose` | **6h** | +0.1070% | [−0.0112, +0.2242] | [+0.0960, +0.1180] | −0.0430% | +0.1067% | +0.1102% |
+| `legacy_dipbuy` (exp 1) | 15m | +0.0608% | [−0.0134, +0.1924] | [+0.0461, +0.0769] | −0.0892% | +0.0936% | +0.0185% |
+| `legacy_dipbuy` (exp 1) | 1h | +0.0888% | [+0.0011, +0.2241] | [+0.0706, +0.1073] | −0.0612% | +0.1347% | +0.0334% |
+| `legacy_dipbuy` (exp 1) | 6h | +0.1102% | [−0.1399, +0.3691] | [+0.0654, +0.1577] | −0.0398% | +0.1541% | +0.0590% |
+
+5,756 distinct UTC-hour clusters (experiment 1: 4,435).
+
+| h | (i) diff > 0, clustered CI excl. 0 | (ii) net @c2 > 0 | (iii) diff > 0 both halves | (iv) ≥ 5 events/day |
+|---|---|---|---|---|
+| 1h | ✗ | ✗ (−0.1273%) | ✓ | ✓ |
+| 6h | ✗ | ✗ (−0.0430%) | ✓ | ✓ |
+
+**Verdict: FAIL.** At both decision horizons the clustered CI95 includes zero
+and the net-of-c2 diff is negative. Conditions (iii) and (iv) hold, which is
+not enough.
+
+Reading it:
+
+- **The event mean is negative at every horizon** (15m −0.0062%, 1h −0.0167%,
+  6h −0.1210%). The positive diff comes from the baseline being *more*
+  negative (6h −0.2280%, the train window's drawdown), not from the entries
+  making money.
+- The relaxation kept experiment 1's 6h raw diff (+0.1070% vs +0.1102%) but
+  shrank the short-horizon diffs (1h +0.0227% vs +0.0888%; 15m +0.0035% vs
+  +0.0608%). The two dropped conditions were doing most of the short-horizon
+  selection — and even experiment 1's edge was below cost.
+- Third appearance of the iid-vs-clustered lesson (after experiment 6 and the
+  execution study): at n = 387,722 the iid 6h interval [+0.0960, +0.1180]
+  excludes zero by a mile; whole-hour resampling gives [−0.0112, +0.2242].
+- The limitation disclosed in advance (no de-overlap, so the 6h windows of
+  adjacent hours overlap and the hourly clusters may still be too narrow)
+  biases toward PASS. It is moot here.
+- Even at face value the 6h raw diff (+0.107%) is under the 0.15% cost, as in
+  experiment 1. Loosening the gate does not close the cost gap; it adds an
+  order of magnitude more trades at the same sub-cost edge.
+
+---
+
 ## Experiment 9 — `ema_cross_15m` (multiplicity budget: 9 of N)
 
 **Registered before any computation** — in `docs/backtest_preregistration.md`
@@ -981,6 +1072,252 @@ TAO). The signal is diffuse, not cascade-driven.
 
 ---
 
+## Experiment 10 — `funding_carry_long` / `funding_carry_short` (multiplicity budget: 10 of N)
+
+**Registered before any computation** — `docs/backtest_preregistration.md`
+amendment 9 (written 2026-11-09 06:50 UTC, before the funding downloader, the
+engine changes, the signal modules or any run existed, and before any funding
+data had been downloaded). Numbering: amendments 1–8 exist, so amendment 9;
+experiments 1–9 exist, so experiment 10; slots 2–9 are taken (slot 7 =
+experiment 8, slot 8 = experiment 7, slot 9 = experiment 9), so slot 10. The
+two directions share that one slot; their multiplicity is handled by the
+registered Bonferroni α = 0.05/2. Counted per scored variant, the program's
+running count rises by two.
+
+The program's first non-directional (carry) hypothesis, the first to test the
+short side, and the first to use funding data. The full definition is fixed
+in amendment 9 and repeated in `backtest/signals/funding_carry.py`.
+
+**Holdout note (amendment 9a).** `data/ctx_snapshots/` (2026-06-26 .. 2026-10-27)
+and `backtest/data_local/ctx_snapshots/` (2026-06-26 .. 2026-07-06) lie entirely
+inside the holdout and are sealed for all exploratory work. Funding for this
+experiment comes from the Hyperliquid API, train window only, behind a hard
+guard.
+
+**Sign convention (verified 2026-11-09 against the official docs, quoted in
+amendment 9):** positive `fundingRate` → **longs pay shorts**; negative →
+shorts pay longs. A long accrues −rate per settled hour, a short +rate.
+
+Signals (1h native, closed bars, PARAMS `{funding_threshold: 0.00005}`,
+locked): `funding_carry_long` fires when `funding_rate[t] <= −0.00005`,
+`funding_carry_short` when `funding_rate[t] >= +0.00005`, coin in-universe.
+`funding_rate[t]` is the settlement made at bar t's **open** (exact-hour match,
+no fallback). Entry at the next 1h bar's open; horizons 24h/48h/72h; baseline
+K = 20, same coin, ±7d, **same direction**; de-overlap 72h; costs c1 = 0.0009 /
+c2 = 0.0015. Total return = direction-adjusted log price return + funding
+accrued **hour by hour at each hour's own rate** over the settlements
+E < H ≤ exit; a missing hour credits 0 and is counted.
+
+> POWER GATE: post-dedup n >= 300 per direction on full train, else UNDERPOWERED for that direction.
+> MULTIPLICITY: two directions x three horizons. PASS requires the cluster-robust CI to exclude zero at a Bonferroni-adjusted alpha of 0.05/2 per direction (horizons are nested, so take the best horizon's CI at that alpha), AND same-sign total-return diff in both train halves at that horizon.
+> PASS = total-return diff vs matched baseline > 0 at c2, meeting the above.
+> CARRY-CONFIRMED (a distinct, weaker tier worth recording): the funding component alone is positive and exceeds costs, but the price component cancels it out — i.e. carry is real but not capturable with this holding rule.
+> FAIL = anything else. No threshold re-tuning, no post-hoc sign-flipping, no horizon shopping.
+
+Operationalised in amendment 9 before any computation (CI = hour-clustered
+97.5% interval): PASS at h iff total diff − c2 > 0 with the CI lower bound of
+the total diff > c2, and total diff > 0 in both halves. CARRY-CONFIRMED at h
+iff the funding-component diff − c2 > 0 with its CI lower bound > c2, funding
+diff > 0 in both halves, and price-component diff < 0. Engine controls first:
+the three recorded nulls must reproduce exactly, and new `null_random_1h_long`
+/ `null_random_1h_short` (p = 0.01, independent RNGs, accrual active) must
+straddle 0 (hour-clustered CI95 of the total diff) at all three horizons.
+
+Decomposition, funding decay, MFE/MAE, concentration and funding coverage are
+**descriptive only and never used for scoring.**
+
+Reproduce: `python -m backtest.download_funding`, then for `null_random_1h_long`,
+`null_random_1h_short`, `funding_carry_long`, `funding_carry_short`:
+`python -m backtest.event_study --signal <module> --dedup-hours 72 --extra-cost 0.0009 --dump-baseline --mfe-mae --mfe-mae-hours 72 [--sub-period half1|half2]`
+(halves for the two signals only). Then `python -m backtest.exp10_score --controls-only`,
+which was run and read **before either signal was run**, and
+`python -m backtest.exp10_score`. Run 2026-11-09 from the working tree on top
+of e9f144d. Reports: `backtest/output/exp10_controls.txt`, `exp10_report.txt`,
+and the post-hoc `exp10_posthoc.txt`.
+
+Run hygiene. The six signal runs were first run three at a time. At the
+operator's request they were then re-run one process at a time: 7–12 s and
+256–331 MB peak memory each. They reproduced byte-identically (events,
+baseline draws, every results section), and so did the scored report. No run
+was killed or partial. Every full and half2 run processed 201/201 coins with
+data, and every half1 run 193: the 11 coins with no 1h bar before 2025-12-01
+are absent, 3 of which have no train-window bars at all.
+
+**Holdout-seal incident (disclosed).** While confirming that half1 count, a
+one-off check on 2026-11-09 read the timestamp column of every 1h candle file
+without the < 2026-04-01 cut. It therefore displayed three coins' first-bar
+dates, which lie inside the holdout; amendment 3a forbids inspecting
+holdout-period data. Only timestamps were read — no prices, volumes or
+returns — and nothing feeds any result. Such checks must apply the cut at
+read time, as the funding validation does.
+
+**Part 1: funding data** (`backtest/data_local/validation_funding.txt`). The
+download was interrupted once at 70/204 coins by host memory pressure (not a
+code fault). The operator resumed it from the manifest.
+- 204 coins requested, 201 with data. The API returned nothing for CASHCAT,
+  CHIP and GRAM, each of which has **zero** 1h candles in the train window, so
+  empty is expected.
+- 1,119,096 records. Per coin: min 1,143 / median 5,856 / max 5,856 (5,856 =
+  the window's hours). Coverage is 93.68% of coin × window-hours. Against each
+  coin's own 1h-candle hours it is min 99.91%, median 100%. Internal gaps: 0.
+  NaNs: 0. Duplicate hours: 0. Every timestamp sits on the hour (raw offset
+  ≤ 261 ms).
+- funding_rate: min −0.02263 (AZTEC 2026-02-20 09:00), median +0.0000125, max
+  +0.00997 (LAUNCHCOIN 2025-10-25 07:00). **246 coin-hours exceed the
+  documented 0.5%/hour cap**; reported as found, not patched. 54.0% of all
+  coin-hours sit at exactly +0.0000125; 131 of 201 coins are at that value in
+  ≥ 50% of their hours, 3 in ≥ 90%, none in 100%.
+- **Sign gates PASS:** (1) the modal rate is exactly +0.0000125 (the interest
+  component "paid to short"); (2) for |premium| ≥ 0.001 (110,410 coin-hours),
+  sign(rate) = sign(premium) in 100.000%. Descriptive: the documented formula,
+  read hourly ((P + clamp(0.0001 − P, ±0.0005)) / 8), matches 95.79% of
+  coin-hours to 1e-9.
+
+**Part 2: engine controls (amendment 1b) — PASS.**
+- `null_random`, `null_random_4h` and `null_random_15m` reproduce their recorded
+  runs **exactly**: counts, diffs and CIs, and identical events/baseline dumps
+  for 15m.
+- Integrity holds for every event and draw of every run: |total − (price +
+  funding)| ≤ 4.4e-16, and the independent sparse re-derivation matches the
+  engine's accrual to 1.0e-16 with 0 missing-count mismatches.
+- 1h nulls, hour-clustered CI95 of the TOTAL diff:
+
+| control | n | 24h | 48h | 72h |
+|---|---|---|---|---|
+| `null_random_1h_long` | 3,620 | +0.0769% [−0.1689, +0.3103] ✓ | +0.2275% [−0.0886, +0.5166] ✓ | +0.1806% [−0.1459, +0.4949] ✓ |
+| `null_random_1h_short` | 3,545 | −0.0805% [−0.3080, +0.1545] ✓ | +0.0835% [−0.2287, +0.3958] ✓ | +0.0070% [−0.3251, +0.3427] ✓ |
+
+The short control behaves as registered. Random shorts earn +0.50/+1.14/+1.65%
+raw (the alt drawdown), and the same-direction baseline neutralises it.
+Diagnostic only (not gating): the short null's 24h funding diff, +0.0079%
+[+0.0002, +0.0156], excludes 0 by a hair. Every other component interval
+straddles 0.
+
+**Event counts** (243 days).
+- **Long:** fired 118,393 → in-universe 61,729 → executable 61,722 (254.0/day)
+  → **post-dedup 3,139 (12.92/day)**, 196 coins. Half1 1,469, half2 1,686.
+- **Short:** fired 17,724 → in-universe 12,717 → executable 12,713 (52.3/day)
+  → **post-dedup 970 (3.99/day)**, 147 coins. Half1 776, half2 195.
+- **POWER GATE: passed for both.**
+- Power pre-check, computed from the funding parquets alone after the runs, at
+  the operator's request, as a cross-check. It applies no universe or entry
+  filter, so it is an upper bound. Qualifying coin-hours: long 118,524 (197
+  coins), short 17,888 (161 coins). Those with a 1h bar equal the engine's
+  "fired" counts exactly (118,393 / 17,724). After the 72h de-overlap: at most
+  5,627 (23.2/day) long and at most 1,265 (5.2/day) short.
+
+Decision table (diff = event − mean of its 20 same-direction draws; CI =
+hour-clustered 97.5%, the decision interval; iid and day-clustered intervals
+are reference only):
+
+| dir | h | total diff | CI97.5 hour (decision) | net @c2 | CI97.5 day (ref) | half1 / half2 total | price diff | funding diff [CI hour] |
+|---|---|---|---|---|---|---|---|---|
+| long | 24h | +0.3316% | [−0.0672, +0.7898] | +0.1816% | [−0.2041, +0.8198] | +0.6397 / **−0.0567** | +0.2210% | +0.1106% [+0.0828, +0.1383] |
+| long | 48h | +0.9811% | [+0.1328, +2.0880] | +0.8311% | [−0.1854, +2.3172] | +1.6504 / +0.3322 | +0.8441% | +0.1370% [+0.1015, +0.1749] |
+| long | **72h** | **+1.3607%** | **[+0.2867, +2.9932]** | **+1.2107%** | [−0.1351, +3.4557] | +1.9330 / +0.8862 | +1.2192% | +0.1416% [+0.0968, +0.1894] |
+| short | 24h | +0.9217% | [+0.1452, +1.7211] | +0.7717% | [+0.0666, +1.7933] | +0.9544 / +0.7107 | +0.8931% | +0.0285% [+0.0106, +0.0434] |
+| short | 48h | +1.6920% | [+0.1470, +3.0271] | +1.5420% | [+0.0056, +3.2345] | +1.7256 / +1.1761 | +1.6489% | +0.0431% [+0.0157, +0.0754] |
+| short | 72h | +2.0140% | [−0.2842, +3.6154] | +1.8640% | [−0.3347, +3.9810] | +2.0849 / +1.1932 | +1.9646% | +0.0494% [+0.0156, +0.0866] |
+
+Registered rule, PASS at h: (i) CI lower bound of the total diff > c2 = 0.15%,
+and (ii) total diff > 0 in both halves.
+- **Long:** (i) holds at 72h only (+0.2867%; 48h misses at +0.1328%). (ii)
+  holds at 48h and 72h; 24h's half2 is −0.0567%.
+- **Short:** (i) fails at every horizon: +0.1452% and +0.1470% miss c2 by
+  0.0048 and 0.0030 points, and 72h is negative. (ii) holds everywhere.
+- **CARRY-CONFIRMED** fails at every horizon in both directions. The funding
+  diff is significant but below c2 (long ≤ +0.142%, short ≤ +0.049%), and the
+  price diff is positive, not negative.
+
+**Verdicts (registered rule, unchanged by anything below):
+`funding_carry_long` — PASS at 72h. `funding_carry_short` — FAIL.**
+
+This is the program's first PASS. It makes the long direction **eligible** for
+nomination; it does not nominate it. The readings below bear directly on that
+human decision.
+
+**DESCRIPTIVE ONLY (registered; did not and must not influence the verdict).**
+- (a) **The long trade lost money in absolute terms.** Event totals were
+  −0.46/−0.39/−0.73% at 24/48/72h, i.e. −0.88% at 72h net of c2. The PASS is
+  relative: the matched baseline did worse (−2.10%). The carry received is
+  real and large in absolute terms (+0.68% over 72h), but the baseline also
+  received +0.53%. **The PASS is carried by the price leg** (+1.22% of the
+  +1.36%), not the carry. Short events: +1.14/+2.27/+3.13% total vs baseline
+  +0.22/+0.57/+1.16%.
+- (b) **Funding mean-reverts fast.**
+  - Long: the signal-hour rate averages −2.29 bp/h (median −0.72). The
+    realised mean over the hold is −0.94 bp/h (0.41× the signal), and only
+    33.1% of events stay beyond the threshold.
+  - Short: +1.10 → +0.27 bp/h (0.24×), 13.2% stay beyond.
+  - Mean-rate profile, long, k = hours after t: k=1 −2.53, 3 −1.86, 6 −1.45,
+    24 −1.10, 72 −0.70 bp.
+  - Mean-rate profile, short: k=1 +0.67, 3 +0.48, 24 +0.28, 72 +0.21 bp.
+- (c) **Excursions within 72h** (price, log). Long: MFE p50 +5.39%, MAE p50
+  −7.33%, p10 −20.1%, p1 −45.0%, worst −162% (low = 0.20× entry). Short: MFE
+  p50 +9.10%, MAE p50 −5.72%, p10 −22.5%, p5 −31.3%, p1 −58.5%, worst −143%
+  (a high 4.2× entry, i.e. a 317% loss on notional).
+- (d) **Concentration.** Long: top-10 UTC-hours hold 5.1% (largest 68 events,
+  2025-10-10 22:00); top-5 coins 8.5% (BERA, IP, TRUMP, AVNT, ZORA). Short:
+  8.0% (largest 27 events, same hour); top-5 coins 15.6% (PURR, ZEREBRO,
+  FARTCOIN, HYPE, STBL).
+- (e) **Funding coverage.** Events with any missing hour: long 0.26/0.58/0.71%,
+  short 0.00/0.21/0.10%. Every missing hour is the sealed 2026-04-01 00:00
+  settlement of an exit truncated at the period end; none falls inside the
+  period.
+
+**POST-HOC DIAGNOSTIC — not registered, changes no verdict**
+(`backtest/exp10_posthoc.py`, written after the verdicts to test one mechanism
+named in advance).
+
+The ±7d baseline keeps the bars *before* an event (amendment 1a), and their
+forward windows cover the move *into* the event. That biases against a
+continuation signal (a breakout's run-up inflates its baseline), which is the
+conservative direction. It biases **in favour of a signal that bets against
+the prior move**, and both carry signals do: long fires after drops (trailing
+72h into entry −3.25% vs −1.58% for its draws), short after rallies (+2.62%
+vs +0.08%).
+
+The test splits each event's draws by entry time. 72h total diff, hour-clustered
+97.5% CI, on the events having draws on both sides:
+
+| run | vs all draws | vs draws before entry | vs draws at/after entry | vs draws ≥ 72h after |
+|---|---|---|---|---|
+| null long | +0.185% [−0.218, +0.591] | −0.125% [−0.548, +0.296] | +0.350% [−0.080, +0.778] | +0.381% [−0.195, +0.962] |
+| null short | +0.021% [−0.387, +0.432] | +0.289% [−0.194, +0.770] | −0.103% [−0.559, +0.361] | −0.173% [−0.711, +0.420] |
+| **long** (n 2,531) | +1.479% [+0.243, +3.301] | +1.822% [+0.318, +3.989] | **+1.065% [−0.048, +2.769]** | +1.306% [−0.059, +3.251] |
+| **short** (n 869) | +2.000% [−0.082, +3.611] | +3.960% [+1.420, +5.753] | **+0.076% [−1.683, +1.505]** | +0.212% [−1.876, +2.081] |
+
+The diagnostic reads ~0 on random entries. The short's diff is essentially
+all look-back: +3.96% against earlier draws, +0.08% against later ones. The
+draws' 72h short return is −1.0 to −1.8% when entered 1–7 days before the
+event and +2.5 to +3.5% when entered 0–4 days after it. The long keeps about
++1.1% against later draws, but that interval includes 0. In its offset
+profile, draws entered in the 3 days before the event lose −3.1 to −4.1%,
+against −1.5 to −2.9% elsewhere. And **one day carries over half the long
+result**: dropping the 106 events of 2025-10-10 (the liquidation crash) cuts
+the 72h diff from +1.36% to +0.61%. The next two most influential days
+(2025-10-11, 2025-12-01) move it by 0.13 and 0.08 points.
+
+Reading it:
+- **Under the registered rule the long PASS stands.** On this evidence it
+  should **not** be nominated for the single-use holdout. Its absolute return
+  is negative, its edge is price-led rather than carry-led, the day-clustered
+  interval includes 0, and half the effect comes from one crash day. Against
+  look-back-free draws it is not significant. That is a recommendation; the
+  decision is the operator's.
+- **Program-level finding:** the no-exclusion ±7d baseline is not neutral for
+  contrarian signals. The same mechanism may explain part of the
+  positive-but-sub-cost diffs of the dip-buy family (experiments 1 and 8);
+  not measured here. A forward-only (or look-back-matched) baseline for
+  contrarian hypotheses would need its own amendment and must be registered
+  before the next such experiment.
+- Carry is real but small against the matched baseline (+0.11–0.14%, under
+  the 0.15% round trip) and decays to a quarter to two-fifths of its entry
+  level within the hold. At this threshold, an unhedged hold does not capture
+  it.
+
+---
+
 ## Combined verdict table
 
 Signs are of the **net-of-cost diff**; where the raw diff sign differs across
@@ -988,7 +1325,10 @@ halves that is called out, since criterion (b) is about the effect itself.
 
 Experiment 9 is 15m-native with horizons 1h/6h. Experiments 1–3 are 5m-native (horizons 15m/1h/6h); experiment 4 is 4h-native
 (horizons 24h/48h/72h), so its columns report the 48h/72h pair; experiment 7 is
-4h-native with registered horizons 24h/48h, reported as that pair.
+4h-native with registered horizons 24h/48h, reported as that pair. Experiment 8
+is 5m-native, reported at 1h/6h (its decision horizons). Experiment 10 is
+1h-native (horizons 24h/48h/72h), reported as the 48h/72h pair, one row per
+direction; its diffs are of TOTAL return (price + funding).
 
 | signal | full-train net diff (short) | full-train net diff (long) | half1 sign | half2 sign | events/day | verdict |
 |---|---|---|---|---|---|---|
@@ -999,7 +1339,10 @@ Experiment 9 is 15m-native with horizons 1h/6h. Experiments 1–3 are 5m-native 
 | `extreme_dip_5m` (exp 5) | −0.2740% (1h) | −0.5220% (6h) | − | − (1h +0.007%, CI∋0) | 33.76 | **FAIL** |
 | `extreme_dip_liq` (exp 6, A−B) | +0.3048% (1h) | −0.8950% (6h) | + (1h) | + (1h) | n_A 2,352 | **FAIL** (amendment-4 addendum; nothing survives clustering) |
 | `breakout_retest_4h` (exp 7) | −0.4180% (24h) | −0.7320% (48h) | − | − | 11.70 | **FAIL** (hour-clustered CI; null control ~0) |
+| `legacy_dipbuy_loose` (exp 8) | −0.1273% (1h) | −0.0430% (6h) | − (raw + at 1h/6h) | − (raw + at 1h/6h) | 1595.56 | **FAIL** (clustered CI ∋ 0; net@c2 < 0) |
 | `ema_cross_15m` (exp 9) | −0.1737% (1h) | −0.1495% (6h) | − | − | 187.56 | **FAIL** (hour-clustered CI; all three nulls ok) |
+| `funding_carry_long` (exp 10) | +0.8311% (48h) | +1.2107% (72h) | + | + | 12.92 | **PASS at 72h** (registered rule). Absolute return negative; post-hoc look-back check not significant; not recommended for nomination (see exp 10) |
+| `funding_carry_short` (exp 10) | +1.5420% (48h) | +1.8640% (72h) | + | + | 3.99 | **FAIL** (CI lower bound < c2 at every h; post-hoc: essentially all look-back) |
 
 Criterion detail:
 
@@ -1010,9 +1353,14 @@ Criterion detail:
 | `trend_pullback_4h` | ✗ (−1.94% / −2.48%) | ✓ (consistently negative) | ✓ 1,969 ≥ 300 post-dedup |
 | `extreme_dip_5m` | ✗ (raw diff negative before costs) | ✗ (half1 −0.25%, half2 +0.007% CI∋0 @1h) | ✓ 8,204 ≥ 300 post-dedup |
 | `breakout_retest_4h` | ✗ (48h CI wholly negative) | ✗ (raw diff negative in both halves) | ✓ 2,843 ≥ 300 post-dedup |
+| `legacy_dipbuy_loose` | ✗ (clustered CI ∋ 0; net@c2 −0.127% / −0.043%) | ✓ (raw diff + in both halves) | ✓ 1,595.6/day |
 | `ema_cross_15m` | ✗ (net@c2 CI wholly negative at 1h and 6h) | ✗ (1h both −; 6h +0.023% / −0.040%) | ✓ 45,578 ≥ 300 post-dedup |
+| `funding_carry_long` | ✓ at 72h only (CI97.5 lower bound +0.287% > c2; 48h +0.133% misses) | ✓ at 72h (+1.93% / +0.89%) | ✓ 3,139 ≥ 300 post-dedup |
+| `funding_carry_short` | ✗ (CI97.5 lower bound ≤ c2 at every h: +0.145%, +0.147%, −0.284%) | ✓ (positive in both halves at every h) | ✓ 970 ≥ 300 post-dedup |
 
-No candidate is declared. The holdout stays sealed.
+One registered PASS (`funding_carry_long` at 72h). It is eligible but has not
+been nominated, and the experiment-10 write-up recommends against nominating
+it. No candidate is declared. The holdout stays sealed.
 
 ---
 
@@ -1021,21 +1369,24 @@ No candidate is declared. The holdout stays sealed.
 | # | signal | status |
 |---|---|---|
 | — | `legacy_dipbuy` | calibration, not budgeted — FAIL (no net-of-cost edge) |
-| — | `null_random`, `null_random_4h`, `null_random_15m` | engine controls, not budgeted — all read ~0 |
+| — | `null_random`, `null_random_4h`, `null_random_15m`, `null_random_1h_long`, `null_random_1h_short` | engine controls, not budgeted — all read ~0 |
 | 2 | `breakout_24h` | FAIL |
 | 3 | `rel_strength_btc` | FAIL |
 | 4 | `trend_pullback_4h` | FAIL (power gate passed: 1,969 ≥ 300) |
 | 5 | `extreme_dip_5m` | FAIL (power gate passed: 8,204 ≥ 300) |
 | 6 | `extreme_dip_liq` | **FAIL** — triggered PASS@1h and FALSIFIED@6h under iid inference; amendment-4 resolution rule FAILED condition (a), so the 6h MECHANISM-FALSIFIED record stands |
-| 7 | `legacy_dipbuy_loose` (exp 8) | **FAIL**, run 2026-10-27 (`backtest/output/exp8_report.txt`): clustered CI includes 0 and net@c2 < 0 at 1h/6h. Full write-up not yet in this log |
+| 7 | `legacy_dipbuy_loose` (exp 8) | **FAIL**, run 2026-10-27 (`backtest/output/exp8_report.txt`): clustered CI includes 0 and net@c2 < 0 at 1h/6h (write-up added 2026-11-09) |
 | 8 | `breakout_retest_4h` (exp 7) | **FAIL** (power gate passed: 2,843 ≥ 300; all 9 descriptive grid cells negative) |
 | 9 | `ema_cross_15m` (exp 9) | **FAIL** (power gate passed: 45,578 ≥ 300; engine controls incl. new 15m null ~0) |
+| 10 | `funding_carry_long` / `_short` (exp 10) | long **PASS at 72h** (registered rule; eligible, NOT nominated, nomination not recommended per the post-hoc look-back check); short **FAIL**. Power gates passed (3,139 / 970); 1h nulls ~0 |
 
-Six ideas tested on train, zero survivors, holdout untouched. Per the
-pre-registration's multiplicity rule, any future PASS must clear either a
-Bonferroni-adjusted threshold reflecting the running count of tested variants,
-or the cross-sub-period consistency requirement used here — and with five
-hypotheses now spent, a Bonferroni-adjusted alpha would be alpha/5 or tighter.
+Nine budget slots spent (2–10; ten scored variants counting experiment 10's
+two directions), one registered PASS, no candidate nominated, holdout
+untouched. Per the pre-registration's multiplicity rule, any future PASS must
+clear either a Bonferroni-adjusted threshold reflecting the running count of
+tested variants, or the cross-sub-period consistency requirement used here.
+With ten variants now spent, a Bonferroni-adjusted alpha would be alpha/10 or
+tighter.
 
 A pattern worth naming, though it is an observation and not a registered
 finding: every entry trigger tested so far — dip-buy, breakout, relative
@@ -1076,3 +1427,22 @@ costs **0.52–0.66%** at every offset tested, an order of magnitude more than t
 fee saving, because a resting bid under a falling price is filled exactly when
 the fall continues. Cost was never the binding constraint — the edge does not
 survive contact with the mechanics of getting filled at all.
+
+**Experiment 10 produced the first registered PASS, and the same question —
+what would this number look like if it were wrong? — weakens it.** The
+no-exclusion baseline that amendment 1a adopted is neutral for random entries.
+It is not neutral for a signal that conditions on the move into the event,
+because the draws placed before the event carry that move in their forward
+windows. That biases continuation signals down and contrarian signals up, more
+so at longer horizons.
+
+Part of the pattern above may therefore be this bias rather than the triggers
+themselves: continuation triggers (experiments 2–4 and 7) trailing their
+baselines by more as the horizon grows. That is unmeasured. For experiment 10,
+whose two signals are both contrarian, it was measured post-hoc. Against draws
+entered at or after the event, the short's edge vanishes and the long's PASS
+loses significance.
+
+A look-back-free baseline, for example forward-only draws, should be
+registered before the next experiment whose signal conditions on the prior
+move, in either direction.

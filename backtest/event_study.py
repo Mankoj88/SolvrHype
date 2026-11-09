@@ -23,6 +23,17 @@ Conventions (leak-proof by construction):
     bar CLOSED strictly before each 5m bar close (no partial-bar leakage).
   * Baseline: for each event, K random in-universe bars of the SAME coin
     within +/-3 days — controls for coin identity and period drift.
+  * Direction (amendment 9b): a signal may declare DIRECTION = "short"; its
+    position return is then -log(exit/entry), and its baseline draws take the
+    SAME direction. Default "long" (every signal before experiment 10).
+  * Funding (amendment 9b): a signal declaring NEEDS_FUNDING = True gets the
+    coin's hourly funding (agg/funding_1h, same period truncation) as
+    df_funding=, and every position — event AND baseline draw — is measured as
+    total = direction-adjusted price return + funding accrued HOUR BY HOUR at
+    each settlement's own recorded rate over the settlements E < H <= exit.
+    Sign (Hyperliquid docs, verified 2026-11-09): a positive rate means longs
+    pay shorts, so a long accrues -rate and a short +rate. A missing hour
+    accrues 0 and is COUNTED. Price, funding and total are reported apart.
 
 BASELINE EXCLUSION — WHY THERE IS NONE BY DEFAULT (measured 2026-07-28):
     An earlier revision excluded baseline candidates within +/-6h of any
@@ -85,6 +96,7 @@ TF_MS = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}
 HORIZON_SETS = {
     "5m": ["15m", "1h", "6h"],
     "15m": ["1h", "6h"],          # amendment 8a
+    "1h": ["24h", "48h", "72h"],  # amendment 9b — the long-horizon set of 4h mode
     "4h": ["24h", "48h", "72h"],
 }
 HORIZONS_MS = {
@@ -94,10 +106,22 @@ HORIZONS_MS = {
 # Default entry-gap tolerance per native timeframe: how late the entry bar may
 # open after the signal bar closes before the event is dropped as unexecutable.
 # 15m: 45 min = 3 bar-widths, the same tolerance in bars as 5m (amendment 8a).
-DEFAULT_ENTRY_GAP_MIN = {"5m": 15, "15m": 45, "4h": 240}
+# 1h: 180 min = 3 bar-widths, likewise (amendment 9b).
+DEFAULT_ENTRY_GAP_MIN = {"5m": 15, "15m": 45, "1h": 180, "4h": 240}
 # Default matched-baseline half-window. 4h bars are ~48x sparser than 5m, so a
 # +/-3d window would hold too few candidates to draw K=20 without replacement.
-DEFAULT_BASELINE_WINDOW_DAYS = {"5m": 3, "15m": 3, "4h": 7}
+# 1h takes the 4h mode's +/-7d: same 24h/48h/72h horizon set (amendment 9b).
+DEFAULT_BASELINE_WINDOW_DAYS = {"5m": 3, "15m": 3, "1h": 7, "4h": 7}
+
+# Position direction (amendment 9b). Price-return sign per direction.
+DIRECTIONS = ("long", "short")
+# FUNDING SIGN — verified 2026-11-09 against the official Hyperliquid docs
+# (trading/funding: positive funding -> "the long position will pay the short
+# position"; negative -> "the short position will pay the long position").
+# Per settled hour, accrued funding as a fraction of notional = sign * rate.
+FUNDING_ACCRUAL_SIGN = {"long": -1.0, "short": 1.0}
+FUNDING_DIR = DATA_ROOT / "funding_1h"
+HOUR_MS = 3_600_000
 # Backwards-compatible alias (5m default) — experiments 1-3 were run with this.
 BASELINE_WINDOW_MS = 3 * 86_400_000
 
@@ -135,6 +159,13 @@ def index_ms(idx: pd.DatetimeIndex) -> np.ndarray:
     return idx.as_unit("ms").asi8
 
 
+def ms_to_ts(ms: np.ndarray) -> pd.DatetimeIndex:
+    """Epoch-ms ints -> UTC timestamps; negative (= 'no value') -> NaT."""
+    a = np.asarray(ms, dtype=np.int64).astype(float)
+    a[np.asarray(ms) < 0] = np.nan
+    return pd.to_datetime(a, unit="ms", utc=True)
+
+
 def load_tf(coin: str, tf: str, end_exclusive: pd.Timestamp | None):
     """One coin/timeframe parquet as a time-indexed frame, sorted, de-duped,
     truncated so no bar OPENS at/after `end_exclusive` (a bar opening before
@@ -150,6 +181,30 @@ def load_tf(coin: str, tf: str, end_exclusive: pd.Timestamp | None):
     if end_exclusive is not None:
         df = df[df.index < end_exclusive]
     return df if len(df) else None
+
+
+def load_funding(coin: str, end_exclusive: pd.Timestamp | None) -> pd.DataFrame:
+    """The coin's hourly funding settlements (agg/funding_1h, written by
+    backtest/download_funding.py) indexed by settlement hour, truncated like
+    the candles: no record at or after `end_exclusive`.
+
+    DATA CONTRACT: a missing hour means NO DATA, not zero funding — nothing is
+    filled here. Returns an EMPTY frame (never None) when the coin has no file,
+    so signals see "no funding known" rather than a crash."""
+    path = FUNDING_DIR / f"{coin}.parquet"
+    if not path.exists():
+        return pd.DataFrame({"funding_rate": pd.Series([], dtype=float),
+                             "premium": pd.Series([], dtype=float)},
+                            index=pd.DatetimeIndex([], tz="UTC", name="timestamp"))
+    df = pd.read_parquet(path).set_index("timestamp").sort_index()
+    if end_exclusive is not None:
+        df = df[df.index < end_exclusive]
+    ms = index_ms(df.index)
+    if len(ms) and (np.any(ms % HOUR_MS) or np.any(np.diff(ms) <= 0)):
+        raise ValueError(f"{coin}: funding timestamps not unique UTC hours")
+    if df["funding_rate"].isna().any():
+        raise ValueError(f"{coin}: NaN funding_rate (data contract violated)")
+    return df
 
 
 def join_higher_tf_asof(df_5m: pd.DataFrame, df_htf: pd.DataFrame | None,
@@ -179,14 +234,17 @@ def join_higher_tf_asof(df_5m: pd.DataFrame, df_htf: pd.DataFrame | None,
 def forward_return_arrays(times: np.ndarray, opens: np.ndarray,
                           closes: np.ndarray, sig_idx: np.ndarray,
                           max_entry_gap_ms: int, bar_ms: int = BAR_MS,
-                          horizon_order: list[str] | None = None):
+                          horizon_order: list[str] | None = None,
+                          return_exit: bool = False):
     """Entry mapping + forward returns for signal bars `sig_idx`.
 
     Entry = open of the first bar strictly after the signal bar, required to
     open within `max_entry_gap_ms` of the signal bar's close. Returns
     (rets: {horizon: float array (NaN=invalid)}, entry_ok, entry_t, entry_px),
     all aligned to sig_idx. `bar_ms`/`horizon_order` follow the signal's native
-    timeframe.
+    timeframe. With return_exit=True a fifth element is appended: {horizon:
+    int64 close time (ms) of the exit bar, -1 where the return is invalid} —
+    the instant the position is treated as closed, used for funding accrual.
     """
     horizon_order = horizon_order or HORIZON_SETS["5m"]
     n = len(times)
@@ -195,7 +253,10 @@ def forward_return_arrays(times: np.ndarray, opens: np.ndarray,
     entry_t = np.zeros(m, dtype=np.int64)
     entry_px = np.full(m, np.nan)
     rets = {h: np.full(m, np.nan) for h in horizon_order}
+    exits = {h: np.full(m, -1, dtype=np.int64) for h in horizon_order}
     if m == 0:
+        if return_exit:
+            return rets, entry_ok, entry_t, entry_px, exits
         return rets, entry_ok, entry_t, entry_px
 
     ei = sig_idx + 1
@@ -217,7 +278,62 @@ def forward_return_arrays(times: np.ndarray, opens: np.ndarray,
         valid = entry_ok & (j >= ei_safe) & (gap <= h_ms // 2)
         r = rets[h]
         r[valid] = np.log(closes[jj[valid]] / entry_px[valid])
+        exits[h][valid] = close_times[jj[valid]]
+    if return_exit:
+        return rets, entry_ok, entry_t, entry_px, exits
     return rets, entry_ok, entry_t, entry_px
+
+
+def funding_accrual(entry_t: np.ndarray, exit_t: np.ndarray,
+                    f_hours: np.ndarray, f_rates: np.ndarray,
+                    direction: str):
+    """Funding accrued by positions held from entry_t to exit_t (epoch ms).
+
+    One settlement per hour held: the settlement at hour H pays the funding of
+    [H - 1h, H), so a position held over [E, X) takes every settlement H with
+    E < H <= X — the settlement AT E belongs to the hour before entry. EACH
+    HOUR USES ITS OWN RECORDED RATE (f_rates at f_hours, unique UTC hours); the
+    rate at entry is never held constant (funding mean-reverts, and assuming
+    persistence is the likeliest way to fabricate a carry edge). An hour with
+    no record accrues 0 and is COUNTED as missing.
+
+    Returns (accrued, n_expected, n_missing) aligned to the inputs; accrued is
+    sign * sum(rate) with sign = FUNDING_ACCRUAL_SIGN[direction] (long -rate,
+    short +rate), as a fraction of ENTRY notional. Positions with exit_t < 0
+    (no valid exit) get NaN and zero counts.
+    """
+    sign = FUNDING_ACCRUAL_SIGN[direction]
+    entry_t = np.asarray(entry_t, dtype=np.int64)
+    exit_t = np.asarray(exit_t, dtype=np.int64)
+    m = len(entry_t)
+    acc = np.full(m, np.nan)
+    valid = exit_t >= 0
+    first = (entry_t // HOUR_MS + 1) * HOUR_MS     # first settlement strictly after E
+    last = (exit_t // HOUR_MS) * HOUR_MS           # last settlement at or before X
+    n_exp = np.where(valid, np.maximum((last - first) // HOUR_MS + 1, 0), 0)
+    if f_hours is None or not len(f_hours):
+        acc[valid] = 0.0
+        return acc, n_exp.astype(np.int64), n_exp.astype(np.int64)
+    f_hours = np.asarray(f_hours, dtype=np.int64)
+    h0 = f_hours[0]
+    k_n = int((f_hours[-1] - h0) // HOUR_MS) + 1
+    k = (f_hours - h0) // HOUR_MS
+    dense_rate = np.zeros(k_n)
+    dense_have = np.zeros(k_n, dtype=np.int64)
+    dense_rate[k] = np.asarray(f_rates, dtype=float)
+    dense_have[k] = 1
+    c_rate = np.concatenate([[0.0], np.cumsum(dense_rate)])
+    c_have = np.concatenate([[0], np.cumsum(dense_have)])
+    kf = np.clip((first - h0) // HOUR_MS, 0, k_n)
+    kl = np.clip((last - h0) // HOUR_MS, -1, k_n - 1)
+    has = valid & (kl >= kf)
+    total = np.zeros(m)
+    have = np.zeros(m, dtype=np.int64)
+    total[has] = c_rate[kl[has] + 1] - c_rate[kf[has]]
+    have[has] = c_have[kl[has] + 1] - c_have[kf[has]]
+    acc[valid] = sign * total[valid]
+    n_miss = np.where(valid, n_exp - have, 0)
+    return acc, n_exp.astype(np.int64), n_miss.astype(np.int64)
 
 
 # ---------------------------------------------------------------- per-coin
@@ -260,14 +376,22 @@ def dedup_first_of_cluster(event_times: np.ndarray, dedup_ms: int) -> np.ndarray
 
 def excursion_arrays(times: np.ndarray, highs: np.ndarray, lows: np.ndarray,
                      entry_idx: np.ndarray, entry_px: np.ndarray,
-                     entry_t: np.ndarray, window_ms: int, bar_ms: int):
+                     entry_t: np.ndarray, window_ms: int, bar_ms: int,
+                     direction: str = "long"):
     """MFE/MAE within `window_ms` of entry, as log-returns from the entry open.
 
     The window spans the entry bar through the last bar CLOSING at or before
     entry + window_ms — the same right edge the forward-return lookup uses, so
     excursions and horizon returns describe the same interval. Descriptive
     output only: it never feeds event selection or statistics.
+    Direction-aware: for a short the favourable excursion is the fall,
+    -log(min low / entry), and the adverse one the rise, -log(max high / entry)
+    (unbounded — a short's loss has no floor). Price only; funding excluded.
     """
+    if direction == "short":
+        mfe_l, mae_l = excursion_arrays(times, highs, lows, entry_idx, entry_px,
+                                        entry_t, window_ms, bar_ms)
+        return -mae_l, -mfe_l
     m = len(entry_idx)
     mfe = np.full(m, np.nan)
     mae = np.full(m, np.nan)
@@ -290,14 +414,17 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
                  excl_ms: int = 0, tf: str = "5m", dedup_ms: int = 0,
                  baseline_window_ms: int = BASELINE_WINDOW_MS,
                  horizon_order: list[str] | None = None,
-                 mfe_mae_window_ms: int = 0, variant: str | None = None):
+                 mfe_mae_window_ms: int = 0, variant: str | None = None,
+                 direction: str = "long", funding: bool = False):
     """Full event-study pass for one coin. Returns a dict of light arrays
     (events + matched baseline returns) or None; frames are freed on return
     so peak memory stays one coin's worth.
 
     `tf` is the signal's native timeframe: events, entry and forward returns
     are measured on that grid, while universe membership always comes from 5m
-    volume (see universe_mask)."""
+    volume (see universe_mask). `direction` sets the position's price-return
+    sign for events AND baseline draws; `funding` (signal NEEDS_FUNDING) adds
+    hour-by-hour funding accrual to both, making `ret` the total return."""
     horizon_order = horizon_order or HORIZON_SETS[tf]
     bar_ms = TF_MS[tf]
     df5 = load_tf(coin, "5m", period_end_exclusive)
@@ -307,7 +434,7 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
     df4h = load_tf(coin, "4h", period_end_exclusive)
     df15 = load_tf(coin, "15m", period_end_exclusive) if tf == "15m" else None
 
-    native = {"5m": df5, "15m": df15, "4h": df4h}.get(tf)
+    native = {"5m": df5, "15m": df15, "1h": df1h, "4h": df4h}.get(tf)
     if native is None or len(native) < 10:
         return None
 
@@ -318,6 +445,11 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
         kw["variant"] = variant
     if tf == "15m":
         kw["df_15m"] = df15
+    if funding:
+        df_f = load_funding(coin, period_end_exclusive)
+        f_hours = index_ms(df_f.index)
+        f_rates = df_f["funding_rate"].to_numpy(dtype=float)
+        kw["df_funding"] = df_f
     sig = signal_mod.compute(df5, df1h, df4h, **kw)
     sig = sig.reindex(native.index).fillna(False).to_numpy(dtype=bool)
 
@@ -339,8 +471,9 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
                 "n_dropped_no_entry": 0, "n_pre_dedup": 0, "n_deduped": 0,
                 "events": None}
 
-    ev_rets, ev_ok, ev_entry_t, ev_entry_px = forward_return_arrays(
-        times, opens, closes, cand_idx, max_entry_gap_ms, bar_ms, horizon_order)
+    ev_rets, ev_ok, ev_entry_t, ev_entry_px, ev_exit = forward_return_arrays(
+        times, opens, closes, cand_idx, max_entry_gap_ms, bar_ms, horizon_order,
+        return_exit=True)
     # De-overlap AFTER executability, so a suppressed window is never spent on
     # an event that would have been dropped anyway.
     sel = np.flatnonzero(ev_ok)
@@ -388,20 +521,57 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
         pick_counts.append(take)
     all_picks = (np.concatenate(picks) if picks
                  else np.array([], dtype=np.int64))
-    b_rets, _, b_entry_t, b_entry_px = forward_return_arrays(
-        times, opens, closes, all_picks, max_entry_gap_ms, bar_ms, horizon_order)
+    b_rets, _, b_entry_t, b_entry_px, b_exit = forward_return_arrays(
+        times, opens, closes, all_picks, max_entry_gap_ms, bar_ms, horizon_order,
+        return_exit=True)
+
+    # Position returns. Long + no funding (every signal before experiment 10)
+    # leaves the log price returns untouched, so those paths are unchanged.
+    ev_price = {h: ev_rets[h][sel] for h in horizon_order}
+    b_price = b_rets
+    if direction == "short":
+        ev_price = {h: -v for h, v in ev_price.items()}
+        b_price = {h: -v for h, v in b_rets.items()}
+    ev_out, b_out = {"ret": ev_price}, {"ret": b_price}
+    if funding:
+        for entry, exits, price, out in (
+                (ev_entry_t[sel], {h: ev_exit[h][sel] for h in horizon_order},
+                 ev_price, ev_out),
+                (b_entry_t, b_exit, b_price, b_out)):
+            out.update({"pret": price, "fund": {}, "fmiss": {}, "fexp": {},
+                        "exit": exits, "ret": {}})
+            for h in horizon_order:
+                acc, n_exp, n_miss = funding_accrual(entry, exits[h], f_hours,
+                                                     f_rates, direction)
+                out["fund"][h], out["fexp"][h], out["fmiss"][h] = acc, n_exp, n_miss
+                out["ret"][h] = price[h] + acc          # NaN where no valid exit
 
     offsets = np.concatenate([[0], np.cumsum(pick_counts)])
-    base_split = {h: [b_rets[h][offsets[i]:offsets[i + 1]]
-                      for i in range(len(event_idx))] for h in horizon_order}
+
+    def _split(arrs):
+        return {h: [arrs[h][offsets[i]:offsets[i + 1]]
+                    for i in range(len(event_idx))] for h in horizon_order}
+    base_split = _split(b_out["ret"])
 
     if mfe_mae_window_ms > 0:
         mfe, mae = excursion_arrays(
             times, native["high"].to_numpy(dtype=float),
             native["low"].to_numpy(dtype=float), event_idx + 1,
-            ev_entry_px[sel], ev_entry_t[sel], mfe_mae_window_ms, bar_ms)
+            ev_entry_px[sel], ev_entry_t[sel], mfe_mae_window_ms, bar_ms,
+            direction=direction)
     else:
         mfe = mae = np.full(len(event_idx), np.nan)
+
+    components = None
+    if funding:
+        components = {
+            "ev": {k: ev_out[k] for k in ("pret", "fund", "fmiss", "fexp", "exit")},
+            "base_price": _split(b_out["pret"]),
+            "base_fund": _split(b_out["fund"]),
+            "base_fmiss": _split(b_out["fmiss"]),
+            "base_fexp": _split(b_out["fexp"]),
+            "draws": {k: b_out[k] for k in ("pret", "fund", "fmiss", "fexp", "exit")},
+        }
 
     return {
         "coin": coin,
@@ -416,9 +586,11 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
             "entry_px": ev_entry_px[sel],
             "mfe": mfe,
             "mae": mae,
-            "ret": {h: ev_rets[h][sel] for h in horizon_order},
+            "ret": ev_out["ret"],
             "base": base_split,
             "n_base": np.array(pick_counts, dtype=np.int64),
+            # Price / funding / missing-hour breakdown (funding runs only).
+            "components": components,
             # The individual baseline draws. Purely additive output — nothing
             # here feeds selection or statistics — so downstream studies can
             # give the baseline the SAME treatment as the events (e.g. the
@@ -427,7 +599,7 @@ def process_coin(coin: str, signal_mod, *, period_start: pd.Timestamp,
                 "time_ms": times[all_picks],
                 "entry_time_ms": b_entry_t,
                 "entry_px": b_entry_px,
-                "ret": b_rets,
+                "ret": b_out["ret"],
                 "event_ord": np.repeat(np.arange(len(event_idx)), pick_counts),
             },
         },
@@ -491,6 +663,38 @@ def horizon_stats(ev: np.ndarray, base_means: np.ndarray,
     }
 
 
+def component_stats(ev: np.ndarray, base_means: np.ndarray,
+                    base_pooled: np.ndarray, *, iters: int,
+                    seed_key: list[int]) -> dict:
+    """Mean / paired diff / iid CI95 for one return component (price or
+    funding) — reported beside the total, never instead of it."""
+    valid_ev = ~np.isnan(ev)
+    paired = valid_ev & ~np.isnan(base_means)
+    d = ev[paired] - base_means[paired]
+    pooled = base_pooled[~np.isnan(base_pooled)]
+
+    def _m(a, f):
+        return float(f(a)) if len(a) else float("nan")
+    return {"n_events": int(valid_ev.sum()), "n_paired": int(paired.sum()),
+            "mean_event": _m(ev[valid_ev], np.mean),
+            "median_event": _m(ev[valid_ev], np.median),
+            "mean_baseline": _m(pooled, np.mean),
+            "mean_diff_paired": _m(d, np.mean),
+            "ci95_diff": list(bootstrap_ci_mean(d, iters, seed_key))}
+
+
+def coverage_stats(n_miss: np.ndarray, n_exp: np.ndarray,
+                   valid: np.ndarray) -> dict:
+    """Funding coverage of held positions: missing hours accrue 0, so how many
+    there were must be visible."""
+    n_miss, n_exp = n_miss[valid], n_exp[valid]
+    n = int(len(n_miss))
+    return {"n_positions": n,
+            "share_any_missing": float((n_miss > 0).mean()) if n else float("nan"),
+            "mean_missing_hours": float(n_miss.mean()) if n else float("nan"),
+            "missing_hours": int(n_miss.sum()), "expected_hours": int(n_exp.sum())}
+
+
 # -------------------------------------------------------------------- main
 
 def git_commit_hash() -> str:
@@ -520,11 +724,14 @@ def fmt_pct(x: float) -> str:
         else f"{x * 100:+8.4f}%"
 
 
-def build_summary(meta, diag, horizons, concentration, excursions=None) -> str:
+def build_summary(meta, diag, horizons, concentration, excursions=None,
+                  components=None, coverage=None) -> str:
     a = meta["args"]
     L = []
     var = f"  variant={a['signal_variant']}" if a.get("signal_variant") else ""
-    L.append(f"EVENT STUDY — {meta['signal']}  [{meta['timeframe']}-native]{var}")
+    dirn = meta.get("direction", "long")
+    dtag = "  SHORT" if dirn == "short" else ""
+    L.append(f"EVENT STUDY — {meta['signal']}  [{meta['timeframe']}-native]{var}{dtag}")
     L.append(f"run {meta['run_timestamp']}  commit {meta['git_commit'][:12]}  "
              f"period {meta['period_label']}")
     L.append(f"universe: rolling 24h quote-vol >= ${a['min_24h_vol']:,.0f} "
@@ -540,6 +747,13 @@ def build_summary(meta, diag, horizons, concentration, excursions=None) -> str:
     if meta["dedup_hours"] > 0:
         L.append(f"de-overlap: keep FIRST event per coin per "
                  f"{meta['dedup_hours']}h window")
+    if dirn == "short":
+        L.append("direction: SHORT — position price return = -log(exit/entry); "
+                 "baseline draws take the SAME direction")
+    if meta.get("funding_accrual"):
+        L.append("funding: ACTIVE — returns below are TOTAL = price + funding accrued "
+                 "hour by hour at each settlement's recorded rate (E < H <= exit); "
+                 "missing hour = 0 and counted; positive rate = longs pay shorts")
     L.append("")
     dd = (f", de-overlapped {diag['n_deduped']}" if meta["dedup_hours"] > 0 else "")
     L.append(f"coins with events: {diag['n_coins_with_events']}/{diag['n_coins_processed']} | "
@@ -583,6 +797,32 @@ def build_summary(meta, diag, horizons, concentration, excursions=None) -> str:
     L.append("")
     L.append("returns are log-returns from entry open; diff = paired mean(event - "
              "mean of that event's baseline draws); net = minus round-trip cost.")
+    if components:
+        L.append("")
+        L.append("decomposition (price + funding = total; iid CI95 here, reference only):")
+        hdr4 = (f"{'horizon':<8}{'component':<10}{'mean_ev':>10}{'mean_base':>11}"
+                f"{'diff':>10}{'CI95(diff)':>22}")
+        L.append(hdr4)
+        L.append("-" * len(hdr4))
+        for h in meta["horizons"]:
+            rows = [("price", components["price"][h]),
+                    ("funding", components["funding"][h]), ("total", horizons[h])]
+            for name, s in rows:
+                ci = s["ci95_diff"]
+                ci_s = (f"[{fmt_pct(ci[0]).strip()},{fmt_pct(ci[1]).strip()}]"
+                        if ci and ci[0] is not None else "n/a")
+                L.append(f"{h if name == 'price' else '':<8}{name:<10}"
+                         f"{fmt_pct(s['mean_event']):>10}{fmt_pct(s['mean_baseline']):>11}"
+                         f"{fmt_pct(s['mean_diff_paired']):>10}{ci_s:>22}")
+    if coverage:
+        L.append("")
+        L.append("funding coverage (missing hour = 0 accrual, counted):")
+        for h in meta["horizons"]:
+            e, b = coverage[h]["events"], coverage[h]["baseline"]
+            L.append(f"  {h}: events with any missing hour {e['share_any_missing'] * 100:.2f}% "
+                     f"({e['missing_hours']:,}/{e['expected_hours']:,} hours) | baseline draws "
+                     f"{b['share_any_missing'] * 100:.2f}% "
+                     f"({b['missing_hours']:,}/{b['expected_hours']:,} hours)")
     if excursions:
         L.append("")
         L.append(f"MFE/MAE profile within {excursions['window_hours']}h of entry "
@@ -621,7 +861,7 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--max-entry-gap-min", type=int, default=None,
                     help="entry bar must open within N minutes of the signal "
-                         "bar's close (default: per timeframe, 5m=15, 15m=45, 4h=240)")
+                         "bar's close (default: per timeframe, 5m=15, 15m=45, 1h=180, 4h=240)")
     ap.add_argument("--dedup-hours", type=float, default=0.0,
                     help="per-coin de-overlap: after an accepted event, "
                          "suppress further events on that coin for N hours, "
@@ -643,7 +883,7 @@ def main(argv=None):
     ap.add_argument("--mfe-mae-hours", type=float, default=6.0)
     ap.add_argument("--baseline-window-days", type=float, default=None,
                     help="matched-baseline half-window in days (default: per "
-                         "timeframe, 5m=3, 15m=3, 4h=7 — 4h bars are sparser)")
+                         "timeframe, 5m=3, 15m=3, 1h=7, 4h=7 — 4h bars are sparser)")
     ap.add_argument("--baseline-exclusion-hours", type=float,
                     default=DEFAULT_BASELINE_EXCLUSION_HOURS,
                     help="DIAGNOSTIC ONLY: exclude baseline candidates within "
@@ -687,6 +927,10 @@ def main(argv=None):
         ap.error(f"signal declares TIMEFRAME={tf!r}; supported: "
                  f"{sorted(HORIZON_SETS)}")
     horizon_order = HORIZON_SETS[tf]
+    direction = getattr(signal_mod, "DIRECTION", "long")
+    if direction not in DIRECTIONS:
+        ap.error(f"signal declares DIRECTION={direction!r}; supported: {DIRECTIONS}")
+    funding = bool(getattr(signal_mod, "NEEDS_FUNDING", False))
     entry_gap_min = (args.max_entry_gap_min if args.max_entry_gap_min is not None
                      else DEFAULT_ENTRY_GAP_MIN[tf])
     baseline_window_days = (args.baseline_window_days
@@ -729,6 +973,17 @@ def main(argv=None):
             "n_dropped_no_entry": 0, "n_events_final": 0,
             "n_events_no_baseline": 0, "n_coins_with_events": 0,
             "n_pre_dedup": 0, "n_deduped": 0}
+    # funding runs: per-component event values, per-event baseline means and
+    # pooled draws, and missing-hour counts (events and draws)
+    fcol = {k: {h: [] for h in horizon_order}
+            for k in ("pret", "fund", "fmiss", "fexp", "exit")}
+    bmean_c = {k: {h: [] for h in horizon_order} for k in ("price", "fund")}
+    bpool_c = {k: {h: [] for h in horizon_order}
+               for k in ("price", "fund", "fmiss", "fexp")}
+
+    def _nanmean_each(arrs):
+        return [float(np.nanmean(a)) if len(a) and not np.all(np.isnan(a))
+                else float("nan") for a in arrs]
 
     for i, coin in enumerate(coins):
         res = process_coin(
@@ -738,7 +993,7 @@ def main(argv=None):
             seed=args.seed, max_entry_gap_ms=max_gap_ms, excl_ms=excl_ms,
             tf=tf, dedup_ms=dedup_ms, baseline_window_ms=baseline_window_ms,
             horizon_order=horizon_order, mfe_mae_window_ms=mfe_mae_window_ms,
-            variant=args.signal_variant)
+            variant=args.signal_variant, direction=direction, funding=funding)
         if res is None:
             continue
         diag["n_coins_processed"] += 1
@@ -768,9 +1023,27 @@ def main(argv=None):
             base_mean[h].extend(
                 float(np.nanmean(a)) if len(a) and not np.all(np.isnan(a))
                 else float("nan") for a in ev["base"][h])
+        comp = ev.get("components")
+        if funding and comp is not None:
+            for h in horizon_order:
+                for k in fcol:
+                    fcol[k][h].extend(comp["ev"][k][h].tolist())
+                bmean_c["price"][h].extend(_nanmean_each(comp["base_price"][h]))
+                bmean_c["fund"][h].extend(_nanmean_each(comp["base_fund"][h]))
+                for k, key in (("price", "pret"), ("fund", "fund"),
+                               ("fmiss", "fmiss"), ("fexp", "fexp")):
+                    bpool_c[k][h].append(comp["draws"][key][h])
         if args.dump_baseline and ev.get("base_draws") is not None:
             bd = ev["base_draws"]
             if len(bd["time_ms"]):
+                extra_cols = {}
+                if funding and comp is not None:
+                    dr = comp["draws"]
+                    for h in horizon_order:
+                        extra_cols[f"pret_{h}"] = dr["pret"][h]
+                        extra_cols[f"fund_{h}"] = dr["fund"][h]
+                        extra_cols[f"fmiss_{h}"] = dr["fmiss"][h]
+                        extra_cols[f"exit_{h}"] = ms_to_ts(dr["exit"][h])
                 bd_rows.append(pd.DataFrame({
                     "coin": coin,
                     "event_ord": bd["event_ord"],
@@ -778,6 +1051,7 @@ def main(argv=None):
                     "entry_time": pd.to_datetime(bd["entry_time_ms"], unit="ms", utc=True),
                     "entry_px": bd["entry_px"],
                     **{f"ret_{h}": bd["ret"][h] for h in horizon_order},
+                    **extra_cols,
                 }))
         if m:
             print(f"[{i + 1}/{len(coins)}] {coin}: events={m}", file=sys.stderr)
@@ -796,6 +1070,30 @@ def main(argv=None):
             np.asarray(base_mean[h], dtype=float), pooled,
             cost=args.round_trip_cost, iters=args.bootstrap_iters,
             seed=args.seed, h_ord=h_ord, extra_costs=args.extra_cost)
+
+    components = coverage = None
+    if funding:
+        def _cat(lst, dtype=float):
+            return np.concatenate(lst).astype(dtype) if lst else np.array([], dtype=dtype)
+        components = {"price": {}, "funding": {}}
+        coverage = {}
+        for h_ord, h in enumerate(horizon_order):
+            for c_ord, (name, ek, bk) in enumerate((("price", "pret", "price"),
+                                                    ("funding", "fund", "fund"))):
+                components[name][h] = component_stats(
+                    np.asarray(fcol[ek][h], dtype=float),
+                    np.asarray(bmean_c[bk][h], dtype=float), _cat(bpool_c[bk][h]),
+                    iters=args.bootstrap_iters,
+                    seed_key=[args.seed, 20_000 + 1_000 * c_ord + h_ord])
+            ev_valid = ~np.isnan(np.asarray(fcol["fund"][h], dtype=float))
+            b_fund = _cat(bpool_c["fund"][h])
+            coverage[h] = {
+                "events": coverage_stats(np.asarray(fcol["fmiss"][h], dtype=np.int64),
+                                         np.asarray(fcol["fexp"][h], dtype=np.int64),
+                                         ev_valid),
+                "baseline": coverage_stats(_cat(bpool_c["fmiss"][h], np.int64),
+                                           _cat(bpool_c["fexp"][h], np.int64),
+                                           ~np.isnan(b_fund))}
 
     excursions = None
     if mfe_mae_window_ms > 0:
@@ -835,8 +1133,17 @@ def main(argv=None):
         "dedup_hours": args.dedup_hours,
         "baseline_window_days": baseline_window_days,
         "engine": "backtest.event_study",
+        "direction": direction,
+        "funding_accrual": funding,
     }
-    summary = build_summary(meta, diag, horizons, concentration, excursions)
+    if funding:
+        meta["funding_convention"] = (
+            "positive rate = longs pay shorts (Hyperliquid docs, verified "
+            "2026-11-09); long accrues -rate, short +rate per settlement H with "
+            "entry < H <= exit, each hour at its own recorded rate; missing "
+            "hour = 0 accrual, counted; fraction of entry notional")
+    summary = build_summary(meta, diag, horizons, concentration, excursions,
+                            components, coverage)
 
     # Full-period runs keep the plain {run_timestamp} dir; sub-period runs are
     # tagged so the six-run grid stays readable on disk.
@@ -846,10 +1153,23 @@ def main(argv=None):
     results = {"meta": meta, "diag": diag, "horizons": horizons,
                "concentration": concentration, "excursions": excursions,
                "per_coin_event_counts": {c: int(n) for c, n in counts.items()}}
+    if funding:
+        results["components"] = components
+        results["funding_coverage"] = coverage
     (outdir / "results.json").write_text(
         json.dumps(jsonable(results), indent=2), encoding="utf-8")
     (outdir / "summary.txt").write_text(summary + "\n", encoding="utf-8")
     if ev_coins:
+        extra_cols = {}
+        if funding:     # funding runs only: earlier runs' CSVs stay byte-identical
+            for h in horizon_order:
+                extra_cols[f"pret_{h}"] = fcol["pret"][h]
+                extra_cols[f"fund_{h}"] = fcol["fund"][h]
+                extra_cols[f"fmiss_{h}"] = fcol["fmiss"][h]
+                extra_cols[f"exit_{h}"] = ms_to_ts(np.asarray(fcol["exit"][h], dtype=np.int64))
+            if mfe_mae_window_ms > 0:
+                extra_cols["mfe"] = ev_mfe
+                extra_cols["mae"] = ev_mae
         events_df = pd.DataFrame({
             "coin": ev_coins,
             "signal_time": pd.to_datetime(ev_times, unit="ms", utc=True),
@@ -857,6 +1177,7 @@ def main(argv=None):
             "entry_px": ev_entry_px,
             **{f"ret_{h}": ev_ret[h] for h in horizon_order},
             "n_baseline": ev_nbase,
+            **extra_cols,
         })
         events_df.to_csv(outdir / "events.csv", index=False)
     if args.dump_baseline and bd_rows:

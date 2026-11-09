@@ -602,3 +602,253 @@ and (ii) raw diff > 0 in BOTH halves (the same sign as the passing full-train di
 A PASS makes experiment 9 ELIGIBLE for nomination as the single holdout candidate; it does not
 nominate it. Nomination, consuming the single-use holdout, and any live change remain separate,
 explicit human decisions. Holdout (2026-04-01 onward) untouched.
+
+---
+
+## Amendment 9 — 2026-11-09
+
+Made while the holdout is still sealed. Relaxes no holdout rule. TRAIN only. No holdout data of any
+kind — candles or auxiliary — has been read, and this amendment authorises none.
+Written at 2026-11-09 06:50 UTC, BEFORE the funding downloader, the engine changes, the signal
+modules or any run of this experiment existed, and before any funding data had been downloaded or
+looked at (none was on this machine). The only external material consulted beforehand was the
+official Hyperliquid documentation, for the sign convention and the API rate limits quoted below.
+
+### 9a. Holdout note — auxiliary data already on this machine
+Recorded at the operator's instruction. Two local directories of live-bot universe snapshots exist:
+  - data/ctx_snapshots/ — 4 files, dated 2026-06-26 .. 2026-10-27;
+  - backtest/data_local/ctx_snapshots/ — 11 files, dated 2026-06-26 .. 2026-07-06 (the directory
+    that backtest/data.py's ctx loaders read).
+Both lie ENTIRELY inside the holdout window (>= 2026-04-01). Under amendment 3a they are sealed: they
+must NOT be used, opened, plotted or summarised for this or any exploratory work — in particular not
+as a source of funding rates (the snapshots carry a `funding` field). Only their file NAMES were
+listed, to state the date ranges above; no file was opened.
+The funding data for experiment 10 comes from the Hyperliquid public API, fetched for the TRAIN
+window only (part 1 below), behind a hard guard.
+
+### 9b. Registration — Experiment 10: funding_carry (multiplicity budget: 10 of N)
+
+Numbering, stated so the record cannot be misread: amendments 1–8 exist, so this is amendment 9.
+Experiments 1–9 exist, so this is experiment 10. Budget slots 2–6 are experiments 2–6, slot 7 is
+experiment 8 (legacy_dipbuy_loose), slot 8 is experiment 7 (breakout_retest_4h), slot 9 is
+experiment 9 (ema_cross_15m); this is slot 10. Calibration (experiment 1), the null controls and the
+amendment-5 execution study consume no slots. Experiment 10 has two directional variants; like
+experiment 6's two populations it occupies ONE slot, its internal multiplicity (2 directions x 3
+horizons) being controlled by the Bonferroni adjustment below. Counted per scored variant it adds
+two to the program's running count, not one.
+
+The first non-directional (carry) hypothesis of the program, the first to test the short side, and
+the first to use funding data. Question: when hourly funding is extreme, does holding the side that
+RECEIVES funding — net of the price move over the hold and of costs — beat a matched random entry
+on the SAME side, in the same coin and fortnight?
+
+#### Part 1 — funding data: backtest/download_funding.py
+  - Source: POST https://api.hyperliquid.xyz/info, body
+    {"type":"fundingHistory","coin":<coin>,"startTime":<ms>,"endTime":<ms>} (both bounds inclusive
+    per the API docs). Returns [{coin, fundingRate, premium, time}], one record per hourly
+    settlement. Cap: 500 records per response (operator-verified), so pages are chained with
+    startTime = last returned time + 1 ms until the window is covered. A page shorter than the cap
+    whose last record is not in the window's final hour is followed by one confirming request (a
+    delisted coin then returns an empty page).
+  - Coins: every coin with a file in backtest/data_local/agg/1h/ (204 files; coin names from the
+    aggregation manifest's coin_filename_map). No survivorship filtering. A coin for which the API
+    returns no records is recorded as such, not dropped silently.
+  - Window: 2025-07-31 00:00:00.000 .. 2026-03-31 23:59:59.999 UTC ONLY. HARD GUARD: every request's
+    endTime is checked before it is sent; endTime >= 2026-04-01 00:00:00.000 UTC aborts the run,
+    mirroring download_liquidations.py (only --i-am-evaluating-the-holdout lifts it). A unit test
+    asserts the guard fires and that no request is sent when it does.
+  - Output: backtest/data_local/agg/funding_1h/{coin}.parquet, columns timestamp
+    (datetime64[ms, UTC], the settlement hour = the record's raw `time` rounded to the nearest UTC
+    hour), funding_rate (float64), premium (float64). The verbatim API records are kept alongside
+    in backtest/data_local/funding_raw/{coin}.json.gz for audit.
+  - Etiquette: >= 0.25 s between requests, plus a client-side weight budget for the documented REST
+    limit (https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits:
+    "REST requests share an aggregated weight limit of 1200 per minute"; info requests weigh 20 and
+    fundingHistory carries "additional rate limit weight per 20 items returned", so a full page
+    weighs 45). Retry with exponential backoff on 429, 5xx and network errors. Resumable: the
+    "funding" section of backtest/data_local/manifest.json records per coin the window, row count,
+    first/last hour and status; a coin complete for the same window whose parquet matches the
+    recorded row count is skipped on re-run.
+  - DATA CONTRACT (recorded in the manifest and the module docstring): a MISSING HOUR MEANS NO DATA
+    (unknown), NOT ZERO FUNDING — the opposite of the liq_5m contract. The dataset is never
+    zero-filled or forward-filled. (The P&L rule in part 2 credits 0 for a missing hour and COUNTS
+    it; that is a reported accounting rule, not a fill of the data.)
+  - Validation, train window: coins requested / with data / empty; records per coin; % of
+    theoretical hours present (theoretical = the 5,856 hours of the window, and separately the
+    coin's own 1h-candle hours in the window); internal gaps; min / median / max funding_rate;
+    per coin the share of hours at exactly 0.0000125 and the count of coins pinned there (>= 50%,
+    >= 90%, 100% of hours); NaN count (must be 0); hour alignment (every |raw time − hour| < 60 s;
+    the docs' example record is 76 ms after the hour); duplicate hours (must be 0). Violations are
+    reported, not patched.
+
+SIGN CONVENTION — verified 2026-11-09 against the official Hyperliquid documentation, quoted:
+  - https://hyperliquid.gitbook.io/hyperliquid-docs/trading/funding : "If the contract's price is
+    higher than the oracle price, the premium and hence the funding rate will be positive, and the
+    long position will pay the short position. Conversely, if the contract's price is lower than the
+    spot price, the funding rate will be negative, and the short position will pay the long
+    position." Same page: the "interest rate component is predetermined at 0.01% every 8 hours,
+    which is 0.00125% every hour, or 11.6% APR paid to short"; "funding is paid every hour at one
+    eighth of the computed rate for each hour"; the payment is "position_size * oracle_price *
+    funding_rate".
+  - https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals ,
+    userFunding examples: a LONG (szi "49.1477" ETH) at fundingRate "0.0000417" shows usdc
+    "-3.625312" (it paid); a SHORT (szi "-15.0") at fundingRate "0.00000625" shows usdc "2.378343"
+    (it received).
+  Therefore, for the API's fundingRate: POSITIVE -> LONGS PAY SHORTS; NEGATIVE -> SHORTS PAY LONGS.
+  Per settled hour a long accrues −rate and a short accrues +rate, as a fraction of notional.
+  DATA SANITY CHECKS (registered gates — if either fails no experiment-10 verdict is issued):
+    (1) the interest-rate component, documented as "paid to short", must appear in the data as
+        +0.0000125: the most frequent funding_rate value over all coin-hours must be exactly
+        +0.0000125 (under a flipped convention calm hours would read −0.0000125);
+    (2) among coin-hours with |premium| >= 0.001 — outside the ±0.0005 clamp band under either the
+        hourly or the 8-hour reading of the formula — sign(funding_rate) must equal sign(premium)
+        in >= 99% of them (docs: contract above oracle -> premium and funding positive).
+
+#### Part 2 — engine changes (backtest/event_study.py)
+  1. TIMEFRAME = "1h": events on CLOSED 1h bars (agg/1h); entry = open of the NEXT 1h bar, which
+     must open within 180 minutes of the signal bar's close (3 bar-widths, the same tolerance in
+     bars as the 5m and 15m modes), else the event is dropped as unexecutable; horizon set
+     {24h, 48h, 72h} (the long-horizon set of the 4h mode); universe = rolling 24h 5m quote volume
+     >= $500k, taken from the last 5m bar closing at or before the 1h bar's close (point-in-time,
+     the existing coarser-than-5m mapping); baseline K = 20 matched random in-universe executable
+     1h bars of the same coin within +/-7 days (the 4h mode's window for the same horizon set), no
+     event-keyed exclusion (amendment 1a). Signals receive the coin's 1h frame as df_1h, as now.
+  2. SHORT SIDE: a signal module may declare DIRECTION = "long" (default) or "short". For a short
+     the position's price return is −log(close_exit / entry_open). Baseline draws take the SAME
+     direction as their event. MFE/MAE become direction-aware (short: favourable = −log(min low /
+     entry), adverse = −log(max high / entry)).
+  3. FUNDING-AWARE TOTAL RETURN, active for signals declaring NEEDS_FUNDING = True: the engine loads
+     agg/funding_1h/{coin}.parquet under the same period truncation as the candles (no record at or
+     after the period's exclusive end), passes it to compute() as df_funding=, and measures
+         total = direction-adjusted price return + accrued funding;   net = total diff − cost.
+     Cost is charged once per event round trip, the program's established convention (the baseline
+     is a benchmark, not a second trade).
+     ACCRUAL, for every position — event or baseline draw — entered at E (the entry bar's open)
+     whose horizon-h price exit is the close of the bar closing at X (X = E + h normally; earlier
+     only where the engine's existing last-close-at-or-before rule picks an earlier bar):
+         accrued = s × Σ rate[H] over settlement hours H with E < H <= X,
+         s = −1 for a long (positive rate: longs pay), +1 for a short.
+     One settlement per hour held: the settlement at H pays the funding of hour [H − 1h, H), so a
+     position held over [E, X) takes the settlements at E + 1h … X, and the settlement at E (the
+     hour before entry) is not credited. EACH HOUR USES ITS OWN RECORDED RATE — never the entry-hour
+     rate held constant (funding mean-reverts; assuming persistence is the likeliest way to
+     fabricate an edge here). A unit test asserts that a flat entry-rate shortcut is not used. An
+     hour with no record contributes 0 and is COUNTED, per position and horizon; the share of
+     events (and of baseline draws) with any missing hour is reported.
+     Approximations, disclosed: rates are summed as fractions of the ENTRY notional (the real
+     payment, size × oracle × rate, scales with the price path — a second-order effect, not
+     modelled), and a simple funding sum is added to a log price return (the usual small-return
+     approximation).
+  4. OUTPUT: price, funding and total reported SEPARATELY (event mean, baseline mean, paired diff,
+     iid CI) beside the combined number; events.csv and baseline_draws.csv carry, per row and
+     horizon, the price return, funding accrual, total, exit time and missing-hour count. The
+     engine's primary block is the total return.
+  Every existing signal declares neither DIRECTION nor NEEDS_FUNDING; for them every code path must
+  be behaviour-neutral.
+
+AMENDMENT 1b — this changes shared code, so BEFORE either experiment-10 signal is run:
+  (1) null_random (5m, default flags), null_random_4h (--dedup-hours 72) and null_random_15m
+      (--dedup-hours 6 --extra-cost 0.0009 --dump-baseline) are re-run and must reproduce their
+      recorded runs EXACTLY (20260728_151104Z, 20260728_113640Z, 20261104_092633Z): event counts,
+      paired diffs and CIs at every horizon, and for null_random_15m identical event and
+      baseline-draw dumps.
+  (2) two NEW 1h-native controls, null_random_1h_long (DIRECTION long) and null_random_1h_short
+      (DIRECTION short), both NEEDS_FUNDING (accrual active), each firing at uniformly random
+      closed 1h bars with probability 0.01 — fixed here a priori as null_random_4h's per-hour rate
+      (0.043 per 4h bar ~ 0.011/h), rounded — with INDEPENDENT firing patterns (per-coin RNG keyed by
+      (seed 20260728, coin, direction)), run under experiment 10's exact flags. EACH must have an
+      hour-clustered CI95 of the TOTAL-return paired diff straddling 0 at 24h, 48h AND 72h. If
+      either does not, no experiment-10 result may be reported as a verdict. Their price and funding
+      components are reported beside (diagnostic, not gating). The short control is what shows
+      that a same-direction matched baseline neutralises the train window's broad alt drawdown:
+      its raw event mean is expected to be positive and its diff ~0.
+  (3) deterministic integrity checks, gating: price + funding = total for every event and
+      baseline draw at every horizon; an independent re-computation of every accrual from the
+      parquet in the scorer (sparse-record method, unlike the engine's dense hourly grid)
+      reproduces the engine's to 1e-12, along with its missing-hour counts.
+
+#### Part 3 — signals: backtest/signals/funding_carry.py (one shared implementation) and the thin
+#### modules funding_carry_long.py / funding_carry_short.py
+TIMEFRAME = "1h", NEEDS_FUNDING = True, PARAMS = {funding_threshold: 0.00005} (operator-locked: the
+threshold 0.00005/hr ~ 0.12%/day of carry received was chosen a priori against the 0.15% round-trip
+cost; LOCKED, no grid, no tuning after results).
+  funding_carry_long  (DIRECTION = "long"):  True at closed 1h bar t iff funding_rate[t] <= -0.00005
+                                             AND coin in-universe at t
+  funding_carry_short (DIRECTION = "short"): True at closed 1h bar t iff funding_rate[t] >= +0.00005
+                                             AND coin in-universe at t
+Causality — "only funding known at or before t may enter the signal" — fixed here:
+funding_rate[t] is the record whose settlement hour EQUALS bar t's open time t (the settlement made
+at the start of bar t, computed from premiums sampled during the previous hour; published within
+milliseconds of t, a full hour before the decision at t's close). Exact-hour match only: no as-of
+fallback to an older record, so a missing record means no signal at t. The settlement at t + 1h
+(computed during bar t) is NOT used: it is published a few milliseconds AFTER t's close. Universe
+membership at t is applied by the engine. De-overlap: 72h per coin, first event of each cluster
+(engine --dedup-hours 72).
+
+#### Part 4 — runs
+  null controls first (above), then for each of funding_carry_long and funding_carry_short:
+    python -m backtest.event_study --signal <module> --dedup-hours 72 --extra-cost 0.0009
+        --dump-baseline --mfe-mae --mfe-mae-hours 72 [--sub-period half1|half2]
+  full train and both halves (half1 2025-08-01..2025-11-30, half2 2025-12-01..2026-03-31), each
+  half from its own --sub-period run. Horizons 24h / 48h / 72h. Costs c1 = 0.0009 (fee-only) and
+  c2 = 0.0015 (spread-inclusive) round trip. Seed 42.
+  INFERENCE (standing rule 4c-bis, registered before the first run): the decision interval is a
+  block bootstrap of the mean paired diff (event total return minus the mean of that event's matched
+  baseline draws' total returns), resampling whole UTC-hours of the signal bar across coins, 2000
+  iterations, seed 42, at the Bonferroni-adjusted two-sided alpha 0.05/2 = 0.025, i.e. a 97.5%
+  interval. The iid interval at the same alpha is reported FOR COMPARISON ONLY; a UTC-day-clustered
+  interval is DESCRIPTIVE ONLY. Known limitation, disclosed in advance: 24–72h forward windows of
+  events in neighbouring hours overlap across coins, which neither hour nor day clusters fully
+  capture, so the intervals may be somewhat too narrow (biasing toward PASS).
+  Scoring by backtest/exp10_score.py, committed with the results.
+
+PRE-REGISTERED THRESHOLDS (verbatim from the operator):
+  POWER GATE: post-dedup n >= 300 per direction on full train, else UNDERPOWERED for that direction.
+  MULTIPLICITY: two directions x three horizons. PASS requires the cluster-robust CI to exclude zero
+  at a Bonferroni-adjusted alpha of 0.05/2 per direction (horizons are nested, so take the best
+  horizon's CI at that alpha), AND same-sign total-return diff in both train halves at that horizon.
+  PASS = total-return diff vs matched baseline > 0 at c2, meeting the above.
+  CARRY-CONFIRMED (a distinct, weaker tier worth recording): the funding component alone is positive
+  and exceeds costs, but the price component cancels it out — i.e. carry is real but not capturable
+  with this holding rule.
+  FAIL = anything else. No threshold re-tuning, no post-hoc sign-flipping, no horizon shopping.
+
+Operationalised before any computation, per direction, at horizon h in {24h, 48h, 72h}, with "CI"
+the hour-clustered 97.5% interval and "diff" the full-train mean paired diff:
+  PASS at h            iff (i)  total diff − c2 > 0 AND CI lower bound of the total diff > c2 (the
+                                interval of the net-of-c2 diff excludes 0);
+                           (ii) total diff > 0 in BOTH halves (each from its own run).
+  The direction PASSES iff its power gate passed and PASS holds at at least one h (equivalently, at
+  its best horizon).
+  CARRY-CONFIRMED at h iff (i)  funding-component diff − c2 > 0 AND CI lower bound of the funding
+                                diff > c2;
+                           (ii) funding diff > 0 in BOTH halves;
+                           (iii) price-component diff < 0 (the price leg is what cancels the carry).
+  The direction is CARRY-CONFIRMED iff its power gate passed, it does not PASS, and CARRY-CONFIRMED
+  holds at at least one h.
+  FAIL = power gate passed and neither of the above. UNDERPOWERED = post-dedup n < 300 on full
+  train; no re-registration escape hatch is registered (a relaxed threshold would be a NEW
+  hypothesis with its own slot). Controls failed (1b or the sign gates) -> NO VERDICT for both.
+"Components" are read in the same matched-baseline frame as PASS: total diff = price diff + funding
+diff, each event minus the mean of its own baseline draws.
+
+DESCRIPTIVE ONLY (must not influence the verdict, and the log says so):
+  - Decomposition per horizon: mean price return, mean funding accrued, mean total — for events and
+    baseline separately. This is the finding even if the verdict is FAIL.
+  - Distribution of entry-hour funding vs realised average funding over the hold (quantifies
+    mean-reversion decay of the carry). Entry-hour funding = funding_rate[t], the rate the signal
+    conditioned on; realised average = mean recorded rate over the accrued hours of the 72h hold;
+    plus the mean rate profile by hours after the signal hour.
+  - MFE/MAE percentiles at 72h (price only, log returns from entry, 1h bars, direction-aware);
+    events/day before and after de-overlap; top-10 UTC-hour concentration; top-5 coin
+    concentration.
+  - For shorts: max adverse excursion percentiles out to the tail (p10/p5/p1/worst), since short
+    loss is unbounded.
+  - Funding coverage: share of events and of baseline draws with any missing funding hour, per
+    horizon, split into hours missing inside the period and hours beyond its end.
+
+A PASS makes that direction ELIGIBLE for nomination as the single holdout candidate; it does not
+nominate it. CARRY-CONFIRMED does NOT confer eligibility — at most it motivates a new, separately
+registered hypothesis (e.g. a hedged carry) with its own budget slot. Nomination, consuming the
+single-use holdout, and any live change remain separate, explicit human decisions. Holdout
+(2026-04-01 onward) untouched.
