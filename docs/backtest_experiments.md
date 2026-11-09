@@ -1414,6 +1414,12 @@ missed (see the 10g erratum), experiment 2's 6h diff is about +0.15% rather than
 underperformance essentially disappears. The note's conclusion is stronger, not
 weaker.
 
+*Addendum, 2026-11-10 (amendment 11, measured).* Experiments 4 and 7 have now been
+measured under the same-time cross-sectional baseline. They read +0.16% at 72h and
++0.12% at 48h, both with CIs that include zero, against −2.33% and −0.58% under the
+legacy baseline. For the long-horizon triggers measured, the underperformance was
+the baseline, not the market.
+
 What experiment 5 adds to that picture is *why* the mean is negative in at
 least one case: not a uniformly bad entry, but a mildly positive median paired
 with a fat left tail (median MAE −2.28% against median MFE +1.97%, mean MAE
@@ -1791,3 +1797,126 @@ Reproduce, in order: `python -m backtest.amend11_placebo skeleton`, `calibrate`,
 - the scorer (`backtest/amend11_score.py`);
 - the two inversion modules and the tests.
 The measurement follows in the next section.
+
+---
+
+## Amendment 11 — measurement under the adopted baseline (2026-11-10)
+
+**Run after the lock commit (d11356b).**
+- `python -m backtest.amend11_runs` made 25 engine runs, one process at a time:
+  6–24 s and 263–448 MB peak each, none killed.
+- `python -m backtest.amend11_score` then wrote `backtest/output/amend11_report.txt`.
+
+**Checks.**
+- Experiment 4's legacy re-runs with dumps reproduce its recorded runs exactly.
+- For all four re-measured experiments, the xs runs select exactly the same events
+  as the legacy runs.
+- G1 under xs is about 1e-20, i.e. identically zero, as expected.
+- The four named nulls under xs straddle zero at every horizon in both spaces. The
+  largest |mean| is 0.14%.
+
+**Re-measured experiments (11f).** Diffs are against the same-time cross-section,
+with the hour-clustered CI at each experiment's registered alpha. Old = the legacy
+reading in log space.
+
+| experiment | h | old (legacy) | xs log [CI] | xs simple [CI] | halves, log | rule met? |
+|---|---|---|---|---|---|---|
+| 4 `trend_pullback_4h` | 48h | −1.79% | +0.08% [−0.28, +0.44] | +0.12% [−0.23, +0.50] | +0.00 / +0.13 | no |
+| 4 | 72h | −2.33% | +0.16% [−0.25, +0.62] | +0.23% [−0.21, +0.73] | +0.09 / +0.19 | no |
+| 7 `breakout_retest_4h` | 24h | −0.27% | +0.10% [−0.12, +0.33] | +0.15% [−0.08, +0.39] | +0.14 / +0.07 | no |
+| 7 | 48h | −0.58% | +0.12% [−0.15, +0.39] | +0.14% [−0.13, +0.44] | +0.12 / +0.13 | no |
+| 10 `funding_carry_long` | 24h | +0.33% | −0.09% [−0.39, +0.23] | −0.04% [−0.43, +0.33] | +0.14 / −0.26 | no |
+| 10 long | 48h | +0.98% | +0.06% [−0.30, +0.44] | +0.28% [−0.22, +1.02] | +0.40 / −0.26 | no |
+| 10 long | 72h | **+1.36%** | **−0.06%** [−0.48, +0.37] | **+0.08%** [−0.41, +0.63] | −0.02 / −0.11 | no |
+| 10 `funding_carry_short` | 24h | +0.92% | +0.08% [−0.55, +0.69] | −0.18% [−0.99, +0.53] | −0.01 / +0.44 | no |
+| 10 short | 48h | +1.69% | +0.56% [−0.26, +1.38] | +0.02% [−1.03, +1.01] | +0.58 / +0.53 | no |
+| 10 short | 72h | +2.01% | +0.64% [−0.39, +1.59] | +0.03% [−1.13, +1.00] | +0.65 / +0.56 | no |
+
+(Experiment 4's CI is at 95%, experiment 7's at 95%, experiment 10's at 97.5%. The h-block
+intervals are similar or wider, and the rule fails under them as well: see the report.)
+
+**New hypotheses (11g).**
+
+| hypothesis | h | xs log [CI95] | xs simple [CI95] | halves, log | rule met? |
+|---|---|---|---|---|---|
+| `trend_pullback_4h_short` (slot 11) | 48h | −0.15% [−0.51, +0.20] | −0.20% [−0.57, +0.15] | −0.08 / −0.20 | no |
+| `trend_pullback_4h_short` | 72h | −0.25% [−0.71, +0.16] | −0.31% [−0.81, +0.12] | −0.18 / −0.27 | no |
+| `breakout_retest_4h_short` (slot 12) | 24h | −0.17% [−0.39, +0.05] | −0.21% [−0.45, +0.02] | −0.21 / −0.14 | no |
+| `breakout_retest_4h_short` | 48h | −0.20% [−0.48, +0.05] | −0.23% [−0.52, +0.03] | −0.20 / −0.22 | no |
+
+(Total return including funding; the price-only readings are in the report.)
+
+**Other readings, from the report:**
+- **Unhedged** (simple event return minus c2, at the longest decision horizon):
+  - longs: experiment 4 −2.49%, experiment 7 −1.12%, experiment 10 −0.09%;
+  - shorts: experiment 10 +1.69%, experiment 4 short +1.99%, experiment 7 short +0.64%.
+  The shorts' absolute gains are the train window's drawdown. Against same-direction
+  shorts in the same hour they earn nothing.
+- **Hedged** (simple diff minus 2 × c2): negative in every cell, from −0.02% to −0.61%.
+- **Log minus simple.** Experiment 10 short: +0.25%, +0.54% and +0.61% at 24/48/72h.
+  That is the predicted flattering of high-volatility shorts by log returns: in
+  simple returns the short's diff is about zero. Experiment 10 long: −0.05% to
+  −0.23%. Experiments 4 and 7 and both inversions: within ±0.07%.
+- **CARRY-CONFIRMED (amendment 9b, hour-clustered CI97.5).**
+  - Experiment 10 long meets it at 24h, 48h and 72h. Against the cross-section its
+    funding diff is +0.31%, +0.49% and +0.65%, with lower bounds of +0.27%, +0.44%
+    and +0.57%, and it is positive in both halves. Its price diff is −0.39%, −0.44%
+    and −0.71%, which cancels it.
+  - The h-block interval was not computed for this tier. CARRY-CONFIRMED confers no
+    eligibility; at most it motivates a separately registered hedged-carry
+    hypothesis.
+  - Experiment 10 short does not meet it: its price diff is positive.
+- **Dilution.** 12–34% of baseline weight comes from coins that fired the same
+  signal in the h before the event, largest at 72h. A real effect would be
+  attenuated by up to about a third. With diffs this close to zero that changes no
+  reading, but experiment 10 long's funding advantage is probably understated.
+- **Delisting settlements:** 0–5 event positions and 11–167 baseline positions per
+  cell.
+- **Events without a baseline** (fewer than 20 coins): 0–19 per cell, none on
+  2025-10-10. They carried about 0% of the legacy diff.
+- **Liquidity-matched readings** agree in sign and size with the primary readings.
+  No reading meets its rule, so no flag arises.
+- **10g cross-check** (descriptive). At the longest horizon, the corrected formula
+  against new − old:
+
+  | experiment | corrected formula | new − old |
+  |---|---|---|
+  | 4 | +2.13% | +2.50% |
+  | 7 | +0.71% | +0.70% |
+  | 10 long | −0.44% | −1.42% |
+  | 10 short | −0.65% | −1.38% |
+
+  The two are close where D ≥ W (experiments 4 and 7). For experiment 10 (D = 72h,
+  below W) the formula catches about a third. That fits funding extremes following
+  selloffs longer than the declared D, plus drift and beta differences between the
+  two baselines.
+
+**Status (11h).**
+- None of the six readings meets its rule, in either return space or under either
+  interval. Nothing gains screen status, and nothing is eligible from this
+  amendment.
+- Budget: slots 11 and 12 are spent, and neither hypothesis meets its rule. The
+  program's count of scored variants is 12.
+- The recorded verdicts stand as written: experiment 4 FAIL, experiment 7 FAIL,
+  experiment 10 long PASS at 72h, experiment 10 short FAIL.
+
+**What it means.**
+- **Experiment 10 long.** Its registered PASS (+1.36% at 72h) was a reading of the
+  legacy baseline, and the corrected instrument does not reproduce it: −0.06% in log
+  returns and +0.08% in simple returns at 72h, with CIs wide around zero. The
+  recorded verdict is not rewritten. But a nomination would now rest on a
+  measurement the corrected baseline does not support. The earlier recommendation
+  against nominating it is now backed by a direct measurement rather than a
+  post-hoc split.
+- **Experiments 4 and 7.** Their large legacy underperformance (−2.33% at 72h,
+  −0.58% at 48h) was the baseline. Under xs they read +0.16% and +0.12%. Their
+  inversions therefore have nothing to invert, and both fail.
+- **The program-level pattern.** For the long-horizon triggers measured, "every
+  long trigger underperforms, more so at longer horizons" was an artefact of the
+  legacy baseline (see the dated addendum under "pattern worth naming"). Together
+  with the 10g erratum, the same holds approximately for the short-horizon up-move
+  signals.
+- **The carry.** Experiment 10 long's carry is real against the cross-section
+  (+0.65% at 72h, its CI clear of c2), and its price leg cancels it. A hedged carry
+  would be a new hypothesis with its own registration and budget slot.
+- **Holdout.** Nothing is nominated, and the holdout stays sealed.
