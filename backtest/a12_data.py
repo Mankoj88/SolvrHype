@@ -71,7 +71,9 @@ S3NS = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
 STABLE = {"USDC", "BUSD", "TUSD", "USDP", "DAI", "FDUSD", "USDE", "USD1", "PYUSD", "USTC", "EUR",
           "AEUR", "XUSD", "RLUSD"}
 INDEX = {"BTCDOM", "DEFI", "FOOTBALL", "BLUEBIRD"}
-NONCRYPTO = {"XAU", "XAG", "PAXG", "XAUT"}
+NONCRYPTO = {"XAU", "XAG", "PAXG", "XAUT",
+             # equity perpetuals found in the candidate list on 2026-11-10 (12c: added before any run)
+             "AMZN", "GOOGL", "HOOD", "META", "MSTR", "NVDA", "TSLA"}
 # Names printed for review only (possible further exclusions under 12c's definitions).
 SUSPECT = re.compile(r"USD|EUR|GBP|JPY|TRY|BRL|DOM$|GOLD|SILVER|XAU|XAG|OIL|TSLA|NVDA|AAPL|MSTR|"
                      r"AMZN|GOOG|META|MSFT|HOOD|QQQ|SPY$")
