@@ -1329,3 +1329,399 @@ Status:
   - The write-up is appended to docs/backtest_experiments.md, together with a dated erratum to 10g:
     with 11a(i)'s reference correction, the 6h underperformance of experiments 2 and 3 essentially
     disappears. New commits only.
+
+---
+
+## Amendment 12 — 2026-11-10
+
+Made while the holdout is still sealed. TRAIN only: no data of any kind dated 2026-04-01 or later is
+read, from any source; every download request ends before 2026-04-01 00:00:00.000 UTC and every loader
+cuts there at read time. It nominates nothing and deploys nothing. Registered 2026-11-10 ~02:30 UTC,
+before any engine, indicator, signal, backtest, benchmark or P&L of this amendment existed. The operator
+specified the design, reviewed a draft (2026-11-10 ~01:00 UTC) and settled its open choices; 12n lists
+the operator's decisions and the points the assistant filled in within them.
+Done before registration, and only for the coverage report and the availability checks of 12b:
+  - Binance USDT-M 1h klines and funding downloaded for 12 large symbols, train period only
+    (backtest/download_binance.py; 0 rows returned at or after the cutoff);
+  - listing dates and HL candle retention probed, HL perps ranked by train-window volume, data-quality
+    and HL-vs-Binance tracking checks, and the pairwise correlation of ten large coins' daily returns
+    (backtest/a12_coverage.py rank / probe / qa). These served the draft's static universe, which this
+    amendment does not use;
+  - for the point-in-time universe:
+      - the data.binance.vision folder list was read, names only: 1,080 futures/um folders, 1,027
+        without "_" (perpetuals), 923 of them USDT-quoted. File names dated 2026-04 or later were
+        dropped in memory and only counted;
+      - REST klines were confirmed to serve delisted symbols (LUNAUSDT, last archive month 2022-05;
+        SRMUSDT, 2024-05) and FTTUSDT;
+      - archive and REST were confirmed identical for BTCUSDT 1h 2026-03 (744 rows, max difference 0).
+No strategy, indicator, forward return, benchmark or P&L was computed.
+
+### 12a. Reason, and departures from the locked sections
+REASON (the operator's): amendments 1–11 tested entry triggers on HL alt perps at 15m–72h fixed horizons
+against a baseline. Untested: standard technical strategies as complete systems (entry, exit, sizing,
+costs) on the most liquid perps, at 1h/4h/1d, over multi-year history, in absolute net P&L. Trend-
+following at 4h/daily is the technical class with the broadest documented evidence (mostly daily data,
+multi-week look-backs, diversified futures markets; ten crypto perps diversify little: for ten large
+coins over 2021-12..2026-03 the mean pairwise daily-return correlation is 0.66–0.70 and the
+participation ratio of their correlation matrix is about 2). The operator wants single- and
+multi-indicator rules tested, including EMA 5/20.
+
+DEPARTURES from the locked sections, stated so they cannot be missed:
+1. Question and metric. Amendments 1–11 measured entry triggers' fixed-horizon forward returns against
+   a matched baseline. This amendment tests complete trading systems (entry, exit, sizing, costs,
+   funding) by absolute net P&L. For this amendment the locked default metric and the
+   Bonferroni-or-halves rule are replaced by 12i, whose condition 1 is a family-wise max-of-N test
+   (12h).
+2. Train window. The locked TRAIN window (2025-08-01 .. 2026-03-31) is extended back for this amendment
+   only: TRAIN = E (12d), expected [2020-09-01, 2026-04-01). The holdout boundary is unchanged.
+3. Universe. Point-in-time and with delisted coins kept, as the locked universe rule requires, but
+   defined by Binance USDT-M volume (the top 10 each month) rather than the bot's HL live filter,
+   because HL has no history before 2023 (12c).
+4. Holdout criterion. The locked criterion is kept, as (iii) of 12j, and supplemented by (i) and (ii).
+5. Holdout memory. The data is sealed; memory is not. The operator has watched the market through part
+   of the holdout period, and the assistant's training data may extend into its first months. The
+   strategy list was fixed after that period. A holdout pass is therefore weaker evidence than a clean
+   out-of-sample test; live forward testing remains the confirmation.
+
+### 12b. Data
+PRICES AND VOLUME: Binance USDT-M perpetual klines from the REST API (GET fapi/v1/klines). Every
+request's endTime is <= 2026-03-31 23:59:59.999 UTC; a row at or after the cutoff is dropped in memory
+and counted (the count must be 0).
+  - 1d klines for every candidate (12c), for the monthly volume ranking. Candidate names come from the
+    data.binance.vision folder list; a name with no daily bar before 2026-04-01 is dropped in memory
+    and only counted.
+  - 1h klines for every symbol that is ever a member, from its first bar. 4h and 1d strategy bars are
+    aggregated from them on the UTC lattice: 4h bars open at 00/04/08/12/16/20 UTC and daily bars at
+    00:00 UTC; open = first 1h open, high = max, low = min, close = last 1h close, volume = sum. An
+    aggregated bar needs all of its 1h bars.
+Why Binance:
+  - HL cannot supply the history. Its candleSnapshot respects endTime (0 rows at or after the cutoff on
+    every probe) but serves only the latest 5,000 candles. 1h: no candle anywhere in train. 4h: from
+    2024-07-29 16:00 only. 1d (BTC): from 2020-08-19, before HL perps traded (first HL funding record
+    2023-05-12), so of unknown provenance.
+  - The Reservoir data covers 8 months of train.
+  - Binance USDT-M has the longest perpetual history (from 2019-09-08), the same instrument type as HL,
+    the deepest liquidity, and it serves delisted symbols.
+  - HL tracks it closely: for 12 large coins over 2025-08-01 .. 2026-03-31, median |log basis|
+    1.7–6.3 bps, daily-return correlation >= 0.99984, mean |daily-return difference| 2.2–6.5 bps.
+FUNDING:
+  - Binance funding (GET fapi/v1/fundingRate, endTime pinned) for every member, at each recorded
+    fundingTime (rounded to the hour).
+  - HL hourly funding (fundingHistory, behind backtest/download_funding.py's guard and throttle) for
+    every member listed on HL, fetched for its membership spells after 2023-05-01 only.
+  - Mapping: the HL coin name is the Binance base asset, with a leading "1000" written as "k"
+    (1000PEPEUSDT -> kPEPE). A symbol with no HL record under its mapped name uses Binance funding.
+  - Applied per member and hour: the HL rate where an HL record exists. Before the coin's first HL
+    record and after its last, the Binance rate. A missing HL hour between two HL records contributes 0
+    and is counted.
+  - Sign: a positive rate means longs pay shorts, on both venues. The existing agg/funding_1h files are
+    not modified.
+DATA QUALITY: in the 12-symbol pre-registration sample (1h, listing to 2026-03-31) there are no missing
+hours, no OHLC violations, no non-positive prices and no funding NaN. Every move beyond ±15% in an
+hour falls on a known market-wide day or an asset-specific spike. The same checks run on every member
+before any result and are reported (12c REPORT).
+HOLDOUT-PERIOD MATERIAL ON THIS MACHINE (sealed; names and schemas only, nothing opened):
+  - backtest/data_local/reservoir/: 117 raw date partitions 2026-04-01 .. 2026-07-26 (names listed
+    only). The agg/ parquet files built from them are read only through a row filter
+    timestamp < 2026-04-01.
+  - backtest/data_local/candles_5m/ (HL API 5m candles fetched for the replay harness): not opened.
+  - data/solvira.db, backtest/data_local/solvira.db and pull_solvira.db (live-bot DB copies, file dates
+    2026-05-12 and 2026-07-06): only the table schemas were read.
+  - The ctx_snapshots directories (amendment 9a).
+
+### 12c. Universe (point-in-time)
+CANDIDATES: Binance USDT-quoted perpetual contracts, i.e. data.binance.vision futures/um folder names
+that contain no "_" (delivery contracts are excluded) and end in "USDT", for which REST returns at least
+one daily bar before 2026-04-01. Delisted symbols are candidates up to their last bar. A renamed contract
+(e.g. MATICUSDT -> POLUSDT) is two symbols, each with its own history.
+EXCLUDED (never members):
+  - stablecoins and other fiat-pegged tokens: base asset in {USDC, BUSD, TUSD, USDP, DAI, FDUSD, USDE,
+    USD1, PYUSD, USTC, EUR, AEUR, XUSD, RLUSD};
+  - index contracts: BTCDOM, DEFI, FOOTBALL, BLUEBIRD and any other Binance index perpetual;
+  - non-crypto underlyings: commodity, equity or FX perpetuals, and tokens that track a commodity
+    (e.g. XAU, XAG, PAXG, XAUT).
+  Any further name meeting these definitions is added when the candidate list is first built. The final
+  list is frozen in the universe report before any configuration runs.
+MEMBERSHIP, monthly: at 00:00 UTC on the 1st of month m, a candidate is ELIGIBLE iff
+  - its first daily bar is at or before m − 31 days (a full trailing window, and 30 daily returns for
+    sigma), and
+  - it has a daily bar for day m − 1.
+Eligible symbols are ranked by trailing 30-day quote volume, the sum of daily quote volume over the 30
+UTC days m − 30 .. m − 1 (a day without a bar counts 0); ties go by symbol name. Members(m) = the top 10.
+Membership is computed from m0 (12d) to 2026-03.
+POSITIONS AND MEMBERSHIP:
+  - A configuration's state for a symbol is computed on the symbol's full history, whether or not it is
+    a member.
+  - A configuration holds a member only once all of that configuration's indicators are defined for it.
+    For example, the daily EMA200 needs 200 daily closes, ADX(14) 28 bars and MACD 34 bars, on the
+    configuration's timeframe. Until then the member's slot stays in cash.
+  - At m's first open, a new member takes the configuration's current state (costs charged). A symbol
+    that leaves the top 10 at m is closed at m's first open.
+  - If a member's 1h data stops (delisting, suspension or a gap of 24 hours or more), its position is
+    closed at the close of its last bar before the stop. It is not re-entered before the next month
+    start.
+DATA RULE: a member-month for which the symbol has no 1h data at all is given to the next-ranked
+eligible symbol with data, and every such case is reported. The operator's fallback (the top 10 at E0,
+held fixed) applies only if Binance serves no history for delisted symbols. It does (checked
+2026-11-10).
+REPORT, written before any configuration runs:
+  - every symbol that is ever a member, with its months as a member (inside E and in total) and its 1h
+    coverage;
+  - delisted members, and how their positions end;
+  - missing histories and replacements;
+  - the HL mapping and HL-funding coverage;
+  - the final exclusion list;
+  - m0, E0 and the halves.
+REMAINING BIAS: Binance volume is a proxy for tradability on HL. In 2020–23 HL did not exist, and some
+members were never listed there. Ranking by trailing volume tilts the universe toward coins with recent
+attention, since volume often accompanies large moves. That is known at each month start, so it is not
+look-ahead, but it shapes what the rules trade.
+
+### 12d. Evaluation window
+  - m0 = the first month start at which at least 10 symbols are eligible (expected 2020-03-01).
+  - E0 = m0 + 6 calendar months (expected 2020-09-01). The six months are C5's trailing window; they
+    also give the first members their 200 daily closes.
+  - E = [E0, 2026-04-01), expected 2,038 days (5.58 years). The halves split at E0 + floor(days/2),
+    expected [2020-09-01, 2023-06-17) and [2023-06-17, 2026-04-01).
+The engine computes P&L from m0, and positions at E0 are inherited: nothing is reset. The months before
+E0 serve only C5's first selections and enter no statistic. If the data give a different m0, the rule
+decides, and the dates are recorded before any result.
+
+### 12e. Strategy list (fixed; nothing added after results) and N
+CONVENTIONS for every rule:
+  - Bars of the rule's timeframe (1h, 4h, 1d), closed bars only. The state is updated at each bar close
+    from data up to that close. A change is executed at the open of the next bar of that timeframe.
+  - On one bar, exits are evaluated before entries. If a bar both exits a position and meets the
+    opposite entry, a long/short configuration reverses on that bar.
+  - Long/short (L/S): the rule's long and short legs. Long-only (LO): long legs only; where L/S would be
+    short, LO is flat.
+  - EMA(n): alpha = 2/(n+1), seeded with the SMA of the first n values. Wilder smoothing (RSI, ATR, ADX):
+    alpha = 1/n, seeded with the SMA of the first n values. Standard deviations are population (ddof 0).
+  - Inequalities are as written in each rule. For the state rules (EMA, MACD, SuperTrend, TSMOM),
+    equality leaves the state unchanged.
+
+SINGLE-INDICATOR RULES (17 parameterisations):
+| family | settings | definition |
+|---|---|---|
+| EMA cross | (5,20), (9,21), (12,26), (20,50), (50,200) | long iff EMA_fast > EMA_slow; short iff below (always in market, reversing) |
+| Donchian breakout | N = 20 (exit 10), N = 55 (exit 27 = floor(55/2)) | long entry: close > max high of the previous N bars; long exit: close < min low of the previous floor(N/2) bars; short mirror |
+| MACD | (12, 26, 9) | MACD = EMA12 − EMA26, signal = EMA9(MACD); long iff MACD > signal; short iff below (reversing) |
+| RSI(14) mean reversion | 30/70 and 25/75; exit 50 | from flat: long iff RSI < lower, short iff RSI > upper; exit long iff RSI >= 50, exit short iff RSI <= 50 |
+| Bollinger(20, 2) fade | — | middle = SMA20, bands = middle ± 2 SD of the last 20 closes; long iff close < lower, exit iff close >= middle; short iff close > upper, exit iff close <= middle |
+| Bollinger(20, 2) breakout | — | long iff close > upper, exit iff close <= middle; short iff close < lower, exit iff close >= middle |
+| SuperTrend | ATR 10 (Wilder), multiplier 2 and 3 | standard recursion: up = hl2 − m·ATR, kept at max(up, up[1]) while close[1] > up[1]; dn = hl2 + m·ATR, kept at min(dn, dn[1]) while close[1] < dn[1]; the trend turns up when close > dn[1] and down when close < up[1]; long iff trend up, short iff down (reversing) |
+| Parabolic SAR | start 0.02, step 0.02, max 0.2 | Wilder; long in an uptrend, short in a downtrend (reversing). A penetration is recognised at the bar's close and executed at the next open (no intrabar stop fills). Initialised as an uptrend at the first bar; the warm-up absorbs it. |
+| Time-series momentum | N = 20 and 60 bars | long iff close_t > close_{t−N}; short iff below (reversing) |
+Each runs on {1h, 4h, 1d} x {LO, L/S}: 17 x 6 = 102 configurations.
+
+COMBINATIONS (fixed, not searched). F, the daily trend filter, is true at a decision time iff the close
+of the last daily bar that closed at or before that time is above the daily EMA200 at that close. It
+never uses a forming day.
+| id | rule | timeframes x directions | definition |
+|---|---|---|---|
+| C1 | daily filter + 4h EMA 5/20 | 4h, LO | long iff 4h EMA5 > EMA20 AND F; otherwise flat |
+| C2 | daily filter + 4h RSI pullback | 4h, LO | from flat: long iff F AND RSI(14) < 40; exit iff RSI >= 55. F gates entries only. |
+| C3 | Donchian 20 when ADX(14) > 25 | all three timeframes, LO and L/S | Donchian-20 entries (including the entry leg of a reversal) only when ADX > 25 at the signal bar; exits by the 10-bar channel regardless of ADX |
+| C4 | regime switch | all three timeframes, LO and L/S | at each signal bar, ADX(14) > 25 -> Donchian-20 entries; otherwise RSI(14) 30/70 entries. A position is managed by the sub-rule that opened it (its own exits and reversals), whatever the regime later; the other sub-rule's entries wait until the asset is flat. |
+| C5 | walk-forward adaptive EMA cross | all three timeframes, LO and L/S | at 00:00 UTC on the 1st of each month, among the five EMA-cross configurations of the same timeframe and direction, select the one with the highest net Sharpe (base costs, daily returns) over the previous 6 calendar months, using only returns before the month start. Ties go to the faster pair; a configuration with an undefined Sharpe (no returns in the window) is not selectable. Trade it for the month; a change of selection trades at the month's first open, with costs. |
+
+N = 102 + 2 (C1, C2) + 3 x 6 (C3–C5) = 122 configurations.
+
+### 12f. System rules (identical for all)
+  - EXECUTION: at the next open of the rule's timeframe after the signal bar closes; exits as each rule
+    defines; no take-profit, stop-loss or time stop. Excluding TP/SL keeps a search dimension out of N.
+  - SIZING: each current member has an inverse-volatility slot v_i(d) = (1/sigma_i) / sum_j (1/sigma_j),
+    the sum running over the current members. sigma_i is the SD of the member's last 30 completed
+    UTC-daily log returns, known at 00:00 UTC of day d and used for every decision during day d. The
+    target weight is w_i = s_i x v_i, with s in {−1, 0, +1}. A flat or not-yet-warm member's slot stays
+    in cash and is not reallocated.
+  - REBALANCING (the operator's band): targets are checked at 00:00 UTC each day. An open position is
+    traded back to its target only when its notional differs from the target by more than 20% of the
+    target. Signal changes, entries to and exits from the universe, and data stops always trade, to the
+    target or to zero. Costs apply to every trade. Target gross exposure is <= 1.0 by construction;
+    actual gross can exceed it between resets, by up to about the band plus the drift since the last
+    check.
+  - ACCOUNTING: constant capital C = 1, not compounded. Positions are held in units between trades.
+    P&L per bar = units x (open_{t+1} − open_t). The daily return is the UTC day's P&L (price + funding −
+    costs) / C. Equity = 1 + the cumulative sum of daily returns.
+  - COSTS per side, on |change in units| x open: HL taker fee 0.045% plus slippage of 0.020% for BTC and
+    ETH and 0.040% for every other coin, in all periods. Base is therefore 0.065% (BTC, ETH) or 0.085%
+    (others). Stress = 2 x (fee + slippage) = 0.130% or 0.170%. Funding is historical data and is not
+    scaled.
+  - SLIPPAGE SOURCE: the live-bot DB cannot calibrate slippage. Its trades table stores fill prices
+    only (entry_price is the order's avgPx), and the decision-time signal price exists only in log
+    lines. No holdout-period execution data is read.
+  - FUNDING: for a position held through a settlement time tau, P&L += −units x open(tau) x rate(tau),
+    a positive rate meaning longs pay. The rate is chosen per 12b. The settlement at tau is charged to
+    the position held during the hour before tau, before any trade at tau (amendment 9b's convention).
+
+### 12g. Benchmarks
+  - BUY-AND-HOLD (BH): long every member (s = +1) while it is a member, with the same sizing, band,
+    costs, funding and membership rules.
+  - RANDOM-TIMING PLACEBO, per configuration: 1,000 draws (seed 20261110 + configuration index).
+      - For each symbol, take the configuration's executed state path over its holdable spells inside
+        E: contiguous periods in which the symbol is a member, its data runs and the configuration is
+        warm.
+      - Cut each spell into runs of constant state. Keep the sequence of states, and permute the run
+        lengths at random within each state, inside the spell. Outside spells the placebo holds
+        nothing.
+      - That preserves exactly, per symbol and spell, the time long, short and flat, the number of
+        trades and the holding-time distribution, and it moves the timing.
+      - The placebo goes through the same engine (sizing, band, costs, funding). Its Sharpe over E is
+        recorded per draw.
+    The 95th percentile of 1,000 draws lies between the true 93.6th and 96.4th (95% range).
+
+### 12h. Statistics and condition 1
+  - SHARPE: mean / SD of the daily net returns over E, annualised by sqrt(365).
+  - CONDITION 1: a family-wise max-of-N test with consistent, SPA-style recentring (Hansen 2005).
+      - Data: d_k,t is configuration k's daily net return at base costs, t = 1..n over E; d̄_k is its
+        mean.
+      - Bootstrap: stationary bootstrap (Politis–Romano), mean block length 10 days, B = 5,000
+        replications, seed 42. Each replication draws ONE sequence of day indices, used for every
+        configuration, so the configurations' cross-correlation is kept.
+      - omega_k^2 = n x the variance, over replications, of the resampled mean of d_k.
+      - Recentring: g_k = d̄_k if d̄_k >= −A_k, else 0, with A_k = sqrt(omega_k^2 x 2 ln ln n / n).
+        A configuration whose mean is significantly negative (t < −sqrt(2 ln ln n) ≈ −2.0, i.e. an
+        annualised Sharpe below ≈ −0.85 over 5.58 years) keeps its negative mean in the null, so it
+        cannot inflate the null maximum. Every other configuration is recentred to mean 0.
+      - Null maximum: M*_b = max_k Sharpe(d*_k,b − g_k), non-annualised, with Sharpe = mean / SD of the
+        resampled series.
+      - c = the 95th percentile of {M*_b}.
+      - Condition 1 holds for configuration k iff Sharpe_k > c. There is one threshold for all
+        configurations. This single-step test controls the family-wise error rate at 5% over the N
+        configurations, and the best configuration passes iff any does.
+  - REPORTED FIRST, before any configuration's mean, Sharpe or P&L is printed: c and the bar of
+    DSR > 0.95, both annualised, and for each its power at true net Sharpe 1.0 and 1.5. Power uses the
+    normal approximation P(Sharpe_hat > bar), with the SE from n and the median skewness and kurtosis
+    over configurations. The scorer writes this block to its own file before it computes any other
+    statistic, and the results log reproduces it unchanged.
+  - REPORTED FOR REFERENCE ONLY (no decision):
+      - c_RC, the same test with every configuration recentred (White's reality check);
+      - c at mean block lengths of 5 and 20 days;
+      - every configuration's DSR, with SR0 = the mean of the reality-check null maximum, and the
+        skewness/kurtosis adjustment;
+      - N, the participation ratio of the N x N correlation matrix of daily returns, and
+        N_eff = ln 0.95 / ln Phi(c / sqrt(V0)): the number of independent configurations whose
+        95th-percentile maximum equals c, with V0 the mean bootstrap variance of a configuration's
+        Sharpe.
+  - PLANNING VALUES (iid approximation, 5.58 years; the registered numbers are the scorer's). With 10–30
+    effective configurations:
+      - the bar is c ≈ 1.1–1.25 annualised, against ≈ 1.35–1.6 for DSR > 0.95;
+      - power at a true Sharpe of 1.0 is ≈ 29–42% (DSR 9–20%);
+      - power at 1.5 is ≈ 73–84% (DSR 43–63%).
+
+### 12i. Selection (registered)
+A configuration is a CANDIDATE iff all seven hold over E, net of base costs unless stated:
+  1. Sharpe > c (12h).
+  2. Sharpe > 0 in each half, each from its own daily returns.
+  3. Every grid neighbour (same family, timeframe and direction) has net P&L > 0 over E. Neighbours:
+       - EMA cross: the adjacent pairs in the order (5,20), (9,21), (12,26), (20,50), (50,200);
+       - Donchian 20 <-> 55; RSI 30/70 <-> 25/75; SuperTrend 2 <-> 3; TSMOM 20 <-> 60.
+     Single-setting rules get veto-only perturbation neighbours. These are run but are never
+     candidates and are not counted in N:
+       - MACD (10,21,7) and (14,31,11), i.e. ±20% on each length;
+       - Bollinger fade and breakout: length 16 and 24, at k = 2;
+       - PSAR (0.015, 0.015, 0.15) and (0.025, 0.025, 0.25);
+       - C1: the same filter with the 4h EMA (9,21) cross;
+       - C2: entry/exit RSI 35/50 and 45/60;
+       - C3 and C4: ADX threshold 20 and 30;
+       - C5: trailing windows of 3 and 12 months.
+     That is 87 veto-only runs.
+  4. Net contribution > 0 (the symbol's price P&L + funding − costs over E) on at least 60%, rounded up,
+     of the symbols with at least 12 member-months inside E (not necessarily consecutive).
+  5. Sharpe > 0 at stress costs.
+  6. Sharpe > the 95th percentile of its own 1,000 placebo Sharpes.
+  7. LO configurations only: Sharpe > BH's Sharpe.
+REPORTED for every configuration, not selected on:
+  - win rate and profit factor over closed round trips (per symbol; a reversal closes one and opens the
+    next; P&L includes funding and every cost incurred during the trade);
+  - max drawdown of equity;
+  - round trips, average gross exposure, time in market and turnover;
+  - fee, slippage, funding and membership-change cost totals;
+  - both halves, per-symbol contributions and the placebo percentile;
+  - the BH comparison (LO).
+RANKING: candidates by Sharpe (the statistic of condition 1), ties by DSR. The top one becomes the
+holdout nominee only with the operator's explicit approval; the next two are reported for information.
+If no configuration meets all seven conditions, the result is negative: it is reported and the
+amendment stops. Nothing goes to the holdout "to try".
+
+### 12j. Holdout rule (registered now; run only after the operator approves a nominee)
+One run, from 2026-04-01 00:00 UTC to the latest complete UTC day at the time of approval, with no
+waiting for more data. It uses the same code, universe rule, sizing and costs. Membership is the monthly
+top 10 by the Binance volume known at each month start, read only then; Binance data is fetched at that
+time behind --i-am-evaluating-the-holdout, with HL funding for the period.
+PASS iff:
+  (i) net P&L > 0 (with non-compounded P&L this is the same test as net Sharpe > 0);
+  (ii) max drawdown <= 1.5 x the train max drawdown;
+  (iii) the locked criterion: holdout net Sharpe >= 50% of the train net Sharpe.
+What it can show, computed in advance for a train Sharpe of 1.8 and about 223 holdout days (the length
+as of 2026-11-10): a zero-edge strategy passes about 24% of the time, a true 1.0 about 53%, a true 1.8
+about 76%. It can catch a broken strategy; it cannot confirm a working one. Staged live trading is the
+extension.
+
+### 12k. Engine gates (all must pass before any real-data result is read)
+  1. CAUSALITY: for every configuration and 20 random cut times inside E, the state paths and the
+     membership computed on data truncated at the cut equal the full-data ones up to the cut, exactly.
+  2. ALIGNMENT (unit tests): a state change decided at bar t's close earns from open(t+1). No P&L uses a
+     return at or before its decision. F, sigma and membership use completed days only.
+  3. ACCOUNTING identities to 1e-12: total = price + funding − costs, per symbol and summed;
+     costs = sum |change in units| x open x rate; the stress run differs only in the cost line.
+  4. NULL WORLD, 10 seeds, zero costs and zero funding:
+       - Each symbol's real 1h bars are taken as ratios to the previous close (open, high, low, close)
+         and scaled by one constant per symbol, so that the mean close-to-close ratio is exactly 1
+         (zero expected simple return). The bar shape is unchanged.
+       - The bars are resampled iid with replacement from the symbol's own history, independently
+         across symbols, over its real listing span. Paths start at the real first price.
+       - Volumes, and therefore membership, are real.
+       - Every configuration's mean Sharpe over E across the seeds must lie within ±0.55 (≈ 4 SE).
+A failure is an implementation fault: it is fixed, the gates are re-run and the log records it. Real
+results are not read until all four pass.
+
+### 12l. Multiplicity and status
+  - Budget: one slot (13), with internal multiplicity N = 122 controlled by condition 1's family-wise
+    test. The program's count of scored variants rises from 12 to 134. The test covers this amendment's
+    N only; the twelve earlier variants used a different design (fixed horizons against a baseline).
+  - A candidate under 12i is "eligible for nomination". Nomination, consuming the single-use holdout and
+    any live change remain separate, explicit human decisions.
+
+### 12m. Practical
+  - Data tooling, written after registration: backtest/a12_data.py, with resumable steps daily (1d
+    klines, all candidates), universe (membership and report), members (1h klines and Binance funding)
+    and hl-funding (HL funding for members' HL-era spells). backtest/download_binance.py is extended
+    for it.
+  - Runtime, estimated before each step; anything over an hour waits for the operator:
+      - data ≈ 40–50 min, resumable and offered for the operator's terminal (daily ≈ 6, members ≈ 15,
+        HL funding ≈ 20);
+      - compute ≈ 1–1.5 h in four steps (gates, configurations, placebos, bootstrap), each re-timed
+        once the engine exists.
+  - Backtests are vectorised: numpy over each configuration's panel, with path-dependent state machines
+    looping over bars per symbol. One process at a time. A job killed by the host is not restarted
+    without asking.
+  - Results are appended to docs/backtest_experiments.md. New commits only.
+
+### 12n. Choices settled on 2026-11-10
+By the operator, answering the draft's questions:
+  - Q1 replaced: a point-in-time universe (12c), with the fallback stated there, and condition 4
+    rewritten for it.
+  - Q5 replaced: condition 1 is the max-of-N test with consistent recentring, and DSR is reported for
+    reference only. The operator's reason: DSR > 0.95 is stricter than a 5% family-wise test, because
+    under the null it adds the best configuration's own standard error on top of the expected maximum.
+  - Q2: C3–C5 run on all three timeframes and both directions (N = 122).
+  - Q3: veto-only parameter neighbours, not counted in N.
+  - Q4: the locked "holdout Sharpe >= 50% of train" clause is added. There is no waiting for more
+    holdout data; staged live trading is the extension.
+  - Q6: slippage is 0.02% per side for BTC and ETH and 0.04% for every other coin, in all periods.
+  - The draft's defaults are accepted, with one change: the 20% rebalancing band (12f).
+Filled in by the assistant, within those decisions:
+  - exclusions beyond stablecoins: index contracts and non-crypto underlyings, since they are not coins;
+  - eligibility needs a full 31-day history (the trailing window and sigma);
+  - warm-up is per configuration (a member is held only once the configuration's indicators are
+    defined), which lets the window start in 2020 as the operator intended;
+  - a new member takes the current state at the month start, and a data stop closes the position at
+    the last bar;
+  - a member-month without data passes to the next-ranked symbol;
+  - one threshold c applies to every configuration (single-step), so the second and third candidates
+    are tested the same way;
+  - B = 5,000, a mean block of 10 days, and A_k as in Hansen (2005);
+  - candidates are ranked by Sharpe, ties by DSR;
+  - the null-world gate uses 10 seeds, per-symbol resampling and ±0.55.
