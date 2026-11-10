@@ -266,21 +266,24 @@ def spells(months: list[pd.Timestamp]) -> list[tuple[pd.Timestamp, pd.Timestamp]
     return out
 
 
-def step_universe(a, session, log) -> None:
+def load_daily_volume() -> dict[str, pd.Series]:
     series = {}
     for p in sorted(D1.glob("*.parquet")):
         df = pd.read_parquet(p, columns=["timestamp", "quote_volume"])
         assert df["timestamp"].max() < CUTOFF
         s = df.set_index(df["timestamp"].dt.floor("D"))["quote_volume"].astype(float)
         series[p.stem] = s[~s.index.duplicated(keep="last")].sort_index()
-    excluded = {s: r for s in series if (r := exclusion_reason(s))}
-    review = sorted(s for s in series if s not in excluded and SUSPECT.search(base_asset(s)))
-    months = pd.date_range("2019-10-01", "2026-03-01", freq="MS", tz="UTC")
+    return series
+
+
+def membership_rows(series: dict[str, pd.Series], months) -> tuple[list[dict], pd.Timestamp | None, list[str]]:
+    """12c membership for each month start m: eligible iff not excluded, first daily bar at or
+    before m - 31 days and a daily bar for day m - 1; ranked by quote volume over m-30 .. m-1."""
     rows, m0, short = [], None, []
     for m in months:
         elig = []
         for sym, s in series.items():
-            if sym in excluded or s.index[0] > m - pd.Timedelta(days=31):
+            if len(s) == 0 or exclusion_reason(sym) or s.index[0] > m - pd.Timedelta(days=31):
                 continue
             if (m - pd.Timedelta(days=1)) not in s.index:
                 continue
@@ -294,6 +297,15 @@ def step_universe(a, session, log) -> None:
         for rank, (v, sym) in enumerate(elig[:10], 1):
             rows.append({"month": m.date(), "rank": rank, "symbol": sym, "qv30_usd": v,
                          "n_eligible": len(elig)})
+    return rows, m0, short
+
+
+def step_universe(a, session, log) -> None:
+    series = load_daily_volume()
+    excluded = {s: r for s in series if (r := exclusion_reason(s))}
+    review = sorted(s for s in series if s not in excluded and SUSPECT.search(base_asset(s)))
+    months = pd.date_range("2019-10-01", "2026-03-01", freq="MS", tz="UTC")
+    rows, m0, short = membership_rows(series, months)
     if m0 is None:
         sys.exit("universe: never 10 eligible symbols — is the daily step complete?")
     if short:
