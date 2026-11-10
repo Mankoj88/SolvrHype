@@ -58,12 +58,18 @@ CUTOFF_MS = int(dt.datetime.fromisoformat(HOLDOUT_START)
 END_MS = CUTOFF_MS - 1                     # 2026-03-31 23:59:59.999 UTC
 START_MS = int(dt.datetime(2019, 1, 1, tzinfo=dt.timezone.utc).timestamp() * 1000)
 HOUR_MS = 3_600_000
+INTERVAL_MS = {"1h": HOUR_MS, "1d": 24 * HOUR_MS}
 FAPI = "https://fapi.binance.com"
 MIN_SPACING_S = 0.25
+WEIGHT_SOFT_LIMIT = 1800          # of Binance's 2400/min request-weight budget
 
 
 class HoldoutError(RuntimeError):
     pass
+
+
+class BadSymbol(RuntimeError):
+    """HTTP 400 from the REST API (e.g. -1121 invalid symbol): not retried."""
 
 
 def guard(end_ms: int, allow_holdout: bool = False) -> None:
@@ -78,10 +84,16 @@ def get(session: requests.Session, path: str, params: dict, log=print, tries: in
     for k in range(tries):
         try:
             r = session.get(FAPI + path, params=params, timeout=30)
+            if r.status_code == 400:
+                raise BadSymbol(f"{params.get('symbol')}: HTTP 400 {r.text[:160]}")
             if r.status_code == 429 or r.status_code >= 500:
                 raise requests.HTTPError(f"HTTP {r.status_code}")
             r.raise_for_status()
             time.sleep(MIN_SPACING_S)
+            used = r.headers.get("X-MBX-USED-WEIGHT-1M")
+            if used is not None and int(used) > WEIGHT_SOFT_LIMIT:
+                log(f"  request weight {used}/min: pausing 20 s")
+                time.sleep(20)
             return r.json()
         except (requests.RequestException, ValueError) as e:
             wait = min(60.0, 2.0 ** k) + random.random()
@@ -90,10 +102,11 @@ def get(session: requests.Session, path: str, params: dict, log=print, tries: in
     raise RuntimeError(f"giving up on {path} {params}")
 
 
-def fetch_klines(session, symbol: str, log=print) -> tuple[pd.DataFrame, int]:
+def fetch_klines(session, symbol: str, log=print, interval: str = "1h") -> tuple[pd.DataFrame, int]:
+    step = INTERVAL_MS[interval]
     rows, late, start = [], 0, START_MS
     while start <= END_MS:
-        batch = get(session, "/fapi/v1/klines", {"symbol": symbol, "interval": "1h",
+        batch = get(session, "/fapi/v1/klines", {"symbol": symbol, "interval": interval,
                                                   "startTime": start, "endTime": END_MS,
                                                   "limit": 1500}, log)
         if not batch:
@@ -105,7 +118,7 @@ def fetch_klines(session, symbol: str, log=print) -> tuple[pd.DataFrame, int]:
                 continue
             rows.append((t, float(x[1]), float(x[2]), float(x[3]), float(x[4]),
                          float(x[5]), float(x[7]), int(x[8])))
-        nxt = int(batch[-1][0]) + HOUR_MS
+        nxt = int(batch[-1][0]) + step
         if nxt <= start:
             break
         start = nxt
