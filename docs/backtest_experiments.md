@@ -1920,3 +1920,34 @@ intervals are similar or wider, and the rule fails under them as well: see the r
   (+0.65% at 72h, its CI clear of c2), and its price leg cancels it. A hedged carry
   would be a new hypothesis with its own registration and budget slot.
 - **Holdout.** Nothing is nominated, and the holdout stays sealed.
+
+## Amendment 12 — engine gates (12k): all four PASSED (2026-11-11)
+
+Run on the committed engine (`backtest/a12_engine.py` at 52f914b, unchanged), before any
+real-data run. No statistic of a real configuration was computed or read.
+
+**Window.** E = [2020-09-01, 2026-04-01). The end is exclusive: the last 1h bar read is
+2026-03-31 23:00 UTC (the last day is 2026-03-31), the last funding record is on
+2026-03-31, and the loaders assert that no row is at or after 2026-04-01. 2,038 days.
+
+| gate | what was run | result |
+|---|---|---|
+| 1 causality | 20 random cut times inside E (seed 42), all 122 configurations: states and warm masks, sizing sigma, membership recomputed from truncated daily volume, C5 selections | PASS, 0 mismatches at every cut |
+| 2 alignment | unit tests, `backtest/tests/test_a12_engine.py` | PASS |
+| 3 accounting | unit tests, same file (identities to 1e-12) | PASS |
+| 4 null world | 10 seeds, zero costs and funding, real membership, all 122 configurations | PASS: largest \|mean Sharpe\| 0.274 against the ±0.55 tolerance |
+
+Gates 2 and 3 with the scorer tests: 17 of 17 tests pass.
+
+**Gate 4 detail.** Mean over configurations of the per-configuration mean Sharpe: +0.006.
+SD across configurations of that mean: 0.104. Median SD of a configuration's Sharpe across
+seeds: 0.389, so the SE of a 10-seed mean is about 0.12; the spread is what a zero-edge
+world gives. Six of 122 configurations have |mean| above 0.2; none exceeds 0.274.
+
+**Runtime.** Gate 1: 1,326 s (cuts 18–106 s each). Gate 4: 1,306 s (about 130 s per seed).
+Peak memory 2.1 GB. Files: `backtest/output/a12/gate_causality.json`, `gate_null.json`
+(not tracked).
+
+**Next, in 12h's order.** The real-data run writes its outputs without printing any
+statistic; the scorer then writes the required Sharpe (c) and the power block before any
+configuration's mean is read.
