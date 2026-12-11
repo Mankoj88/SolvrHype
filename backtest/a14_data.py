@@ -118,6 +118,35 @@ def fetch_range(session, symbol: str, start_ms: int, end_ms: int, log=print, get
     return rows, late, n
 
 
+def fetch_archive(session, symbol: str, windows, log=print):
+    """Fallback for a symbol REST refuses (HTTP 400): data.binance.vision monthly 5m zips,
+    only the months the windows touch. a12_data.archive_keys drops names dated 2026-04 or
+    later unseen; rows at/after the cutoff are dropped and counted; rows outside the windows
+    are discarded. Returns (rows, dropped_late, files)."""
+    from backtest import a12_data
+    need = set()
+    for s, e in windows:
+        m = pd.Timestamp(s, unit="ms", tz="UTC").to_period("M")
+        last = pd.Timestamp(e, unit="ms", tz="UTC").to_period("M")
+        while m <= last:
+            need.add(f"{m.year:04d}-{m.month:02d}")
+            m += 1
+    keys = [k for k in a12_data.archive_keys(session, symbol, "klines", "5m")
+            if k[-11:-4] in need]
+    rows, late = [], 0
+    for k in keys:
+        for r in a12_data.archive_rows(session, k):
+            t = a12_data.to_ms(int(r[0]))
+            if t >= to_ms(CUTOFF):
+                late += 1
+                continue
+            if any(s <= t <= e for s, e in windows):
+                rows.append((t, float(r[1]), float(r[2]), float(r[3]), float(r[4]),
+                             float(r[5]), float(r[7]), int(float(r[8]))))
+    log(f"  {symbol}: archive months needed {sorted(need)}, files found {len(keys)}")
+    return rows, late, len(keys)
+
+
 def frame(rows) -> pd.DataFrame:
     df = pd.DataFrame(rows, columns=["t", "open", "high", "low", "close", "volume",
                                      "quote_volume", "trades"])
@@ -148,7 +177,30 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--plan", action="store_true", help="print the windows and sizes; no network")
     ap.add_argument("--symbols", nargs="*", help="subset of universe symbols")
+    ap.add_argument("--archive", nargs="*", metavar="SYMBOL",
+                    help="fetch these bad_symbol symbols from the data.binance.vision archive")
     a = ap.parse_args(argv)
+    if a.archive:
+        uni = pd.read_csv(A12 / "universe.csv")
+        wins = member_windows(uni)
+        man = load_manifest()
+        session = requests.Session()
+        for sym in a.archive:
+            rows, late, files = fetch_archive(session, sym, wins[sym])
+            df = frame(rows)
+            assert len(df) == 0 or df["timestamp"].max() < CUTOFF
+            expected = plan({sym: wins[sym]})[0]
+            ok = len(df) > 0
+            if ok:
+                OUT.mkdir(parents=True, exist_ok=True)
+                df.to_parquet(OUT / f"{sym}.parquet", index=False)
+            man[sym] = {**man.get(sym, {}), "status": "complete" if ok else "missing",
+                        "source": "archive", "fetched_at": now_iso(), "rows": int(len(df)),
+                        "expected_bars": expected, "archive_files": files,
+                        "dropped_late": late, "windows": wins[sym]}
+            save_manifest(man)
+            print(f"{sym}: {len(df):,} of ~{expected:,} bars from the archive, late={late}")
+        return 0
 
     uni = pd.read_csv(A12 / "universe.csv")
     wins = member_windows(uni)

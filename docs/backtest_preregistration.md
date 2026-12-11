@@ -2010,3 +2010,12 @@ report-only; Q13 gap fills at the 5m open plus slippage.
 Filled in by the assistant, within those decisions: the exact condition definitions and neighbour
 steps (14d), the BTC-context states, the half split (day floor(1,399/2)), the stage-2 ranking, the
 train-cutoff close, the gate-4 tolerance, and the effective-N seed.
+
+### 14p. Data note — 2026-12-11, before any outcome was computed
+The 5m download (run by the operator) completed 92 of 93 symbols with dropped_late = 0. SXPUSDT was
+refused by REST (HTTP 400, -1121 "Invalid symbol"; Binance no longer lists it). SXP covers 2 of the
+670 member-months inside E (2020-09 and 2023-05) and 0.34% of the planned 5m bars. As registered for
+A12's 1h data, the fallback source is the data.binance.vision monthly archive: only the four months
+its windows touch (2020-09, 2020-10, 2023-05, 2023-06) were fetched, behind the same cutoff (archive
+names dated 2026-04 or later are dropped unseen; dropped_late = 0). It returned all 21,600 planned
+bars, so SXP stays in the universe; no member-month is excluded. backtest/a14_data.py --archive.
