@@ -2042,3 +2042,27 @@ was run:
 - STAGE 2 ADDITION (report only): every stage-2 candidate's results are also reported with trades
   whose holding period overlaps 2024-10-28 20:00–21:59 UTC excluded, the window in which Binance's
   5m and 1h klines disagree (14p's quality report).
+
+### 14r. Baseline replaced — 2026-12-11, by the operator, before any seed ran
+A gate-4 smoke run showed the coin-month matched baseline of 14e (Q7) is biased under the null: a
+combination's trade count in a coin-month depends on signals produced by that month's realized path,
+which also sets the month's baseline outcome (see docs/backtest_experiments.md, gate-4 pre-check).
+A same-time cross-sectional baseline was proposed and NOT adopted: it would cancel market-timing
+edges, which are the main edge a long-only indicator combination could have. Replacing 14e's
+MATCHED BASELINE and its uses in 14f (conditions 1 and 2):
+1. BASELINE = the plain, unmatched unconditional outcome of all member coin-bars in the same stage
+   window: every member coin-bar with a 5m entry bar counts as one hypothetical random long entry
+   with the registered geometry, costs and funding (bar-level mean). Its variance is the
+   week-clustered variance of that mean. It is used for both the net-expectancy condition (14f.1:
+   p-values from (combination mean − baseline mean) / sqrt(clustered var of the combination's mean +
+   clustered var of the baseline mean)) and the take-profit-rate condition (14f.2: take-profit-first
+   rate > the baseline's rate, and > its exact break-even). It removes uniform drift and keeps timing
+   edges. It is unbiased in the null world (20-seed check: t between −0.8 and +1.6).
+2. AGAINST REGIME LUCK, added to 14f.4: a stage-1 pass also needs at least 25% of the combination's
+   trades in each half, as well as positive net expectancy in each half.
+3. REPORT ONLY (no pass rule), for every combination surviving stage 1 and stage 2: its edge split
+   into a coin-selection part (trade net outcome minus the same-time average of the other member
+   coins' outcomes at that entry time) and a timing part (that same-time average minus the plain
+   baseline).
+4. Gate 4 (14q) uses this baseline for clause 1's matched comparison. It runs only if a smoke run
+   with this baseline shows no bias (pooled z SD near 1).
