@@ -2019,3 +2019,26 @@ A12's 1h data, the fallback source is the data.binance.vision monthly archive: o
 its windows touch (2020-09, 2020-10, 2023-05, 2023-06) were fetched, behind the same cutoff (archive
 names dated 2026-04 or later are dropped unseen; dropped_late = 0). It returned all 21,600 planned
 bars, so SXP stays in the universe; no member-month is excluded. backtest/a14_data.py --archive.
+
+### 14q. Gate 4 corrections — 2026-12-11, approved by the operator before any seed ran
+Gate 4 as registered (14k.4) would fail with a correct engine: clause 1 asked every combination
+with >= 300 trades to stay within ±4 SE in every seed, and with tens of thousands of combinations
+and 10 seeds a few dozen chance exceedances are expected; clause 2 allowed BH discoveries in at most
+1 of 10 seeds, which a test at exactly its 10% rate fails 26% of the time. Replaced, before any seed
+was run:
+- ELIGIBLE: a combination with >= 300 trades in every one of the 10 seeds. M = their exact number,
+  counted from the seed files before anything is evaluated.
+- CLAUSE 1: per eligible combination, its trades are pooled across the 10 seeds and its
+  take-profit-first rate is compared with the pooled baseline rate, matched exactly as in the real
+  test (the same baseline and week-clustered variance, run on the take-profit indicator; seeds
+  weighted by trade count, variances added across independent seeds). PASS iff max |z| <=
+  Phi^-1(1 − 0.05 / (2M)), the two-sided family-wise 5% Bonferroni bar. For reference: M = 10,000
+  -> 4.565; 20,000 -> 4.708; 30,000 -> 4.790; 40,000 -> 4.848; 50,000 -> 4.892; 60,000 -> 4.927;
+  68,200 -> 4.952. (The assistant's draft value of 5.2 was wrong; the operator's 4.85–4.95 is right.)
+- CLAUSE 2: PASS iff at most 3 of the 10 seeds have any BH discovery (q = 0.10, the registered
+  stage-1 test). A test at exactly its 10% rate fails this with probability 1.28%.
+- REPORT ONLY (no pass rule): the mean and SD of the pooled z across eligible combinations and the
+  share with |z| > 2 (about 0, 1 and 4.6% for a correct engine).
+- STAGE 2 ADDITION (report only): every stage-2 candidate's results are also reported with trades
+  whose holding period overlaps 2024-10-28 20:00–21:59 UTC excluded, the window in which Binance's
+  5m and 1h klines disagree (14p's quality report).

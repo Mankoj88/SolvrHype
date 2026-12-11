@@ -28,11 +28,15 @@ MIN_N = 300
 
 # =============================================================== screen
 
-def screen(w: E.World, net: np.ndarray, a, b, half=None, combos=None, progress=True) -> pd.DataFrame:
+def screen(w: E.World, net: np.ndarray, a, b, half=None, combos=None, progress=True,
+           tpx: np.ndarray | None = None) -> pd.DataFrame:
+    """tpx (optional): the take-profit indicator (1.0/0.0); the same matched, week-clustered test is
+    then also run on it (columns tp_mean, tp_base, tp_var, tp_base_var) in the same pass."""
     win = E.window_rows(w, a, b)
     rows = np.flatnonzero(win)
     sub = {k: v[rows] for k, v in w.conds.items()}
     base = E.baseline(w, win, net)
+    base_tp = E.baseline(w, win, tpx) if tpx is not None else None
     half_ms = E.D.to_ms(half) if half is not None else None
     combos = combos if combos is not None else list(E.combinations())
     recs, t0 = [], time.time()
@@ -45,6 +49,10 @@ def screen(w: E.World, net: np.ndarray, a, b, half=None, combos=None, progress=T
         if len(sig) >= MIN_N:
             acc = E.accept(sig, w.jump)
             rec.update(E.combo_stats(w, acc, net, base, half_ms))
+            if tpx is not None:
+                st = E.combo_stats(w, acc, tpx, base_tp)
+                rec.update(tp_mean=st.get("mean"), tp_base=st.get("base_mean"),
+                           tp_var=st.get("var"), tp_base_var=st.get("base_var"))
         else:
             rec["n"] = len(sig)
         recs.append(rec)
@@ -171,24 +179,54 @@ def run_gate4(seeds=range(10)) -> int:
         w = E.build_world(syms, path_override=lambda s: paths(s)[0],
                           bars_override=lambda s: paths(s)[1], progress=False)
         net = w.price.copy()                                     # zero costs and funding
-        df = screen(w, net, *E.S1, half=E.S1_HALF, progress=False)
+        tpx = (w.kind == E.EXIT_TP).astype(float)
+        df = screen(w, net, *E.S1, half=E.S1_HALF, progress=False, tpx=tpx)
         ok = df[df["n"] >= MIN_N]
-        win = E.window_rows(w, *E.S1)
-        base = E.baseline(w, win, net)
-        acc_all = E.accept(np.flatnonzero(win), w.jump)
-        p_unc = float((w.kind[acc_all] == E.EXIT_TP).mean())
-        se = np.sqrt(p_unc * (1 - p_unc) / ok["n"].to_numpy())
-        z = (ok["tp_rate"].to_numpy() - p_unc) / se
         rej = E.bh(df["p"].to_numpy(), 0.10)
-        r = {"seed": sd, "eligible": int(len(ok)), "uncond_tp": p_unc,
-             "max_abs_z": float(np.nanmax(np.abs(z))) if len(z) else 0.0,
-             "n_abs_z_gt4": int((np.abs(z) > 4).sum()), "bh_discoveries": int(rej.sum()),
+        r = {"seed": sd, "eligible_this_seed": int(len(ok)), "bh_discoveries": int(rej.sum()),
              "seconds": round(time.time() - t0)}
         res.append(r)
         pd.DataFrame(res).to_csv(OUT / "gate4_seeds.csv", index=False)
-        ok[["i", "n", "tp_rate"]].assign(seed=sd).to_csv(OUT / f"gate4_seed{sd}_rates.csv", index=False)
-        E.log(f"  gate4 seed {sd}: {r}")
+        ok[["i", "n", "tp_mean", "tp_base", "tp_var", "tp_base_var"]].assign(seed=sd).to_csv(
+            OUT / f"gate4_seed{sd}_rates.csv", index=False)
+        E.log(f"  gate4 seed {sd} done: {r}")
     return 0
+
+
+def eval_gate4() -> int:
+    """14q: clause 1 pooled matched test with a Bonferroni bar from the exact eligible count;
+    clause 2 at most 3 of 10 seeds with any BH discovery; report-only z distribution."""
+    seeds = pd.read_csv(OUT / "gate4_seeds.csv")
+    assert sorted(seeds["seed"]) == list(range(10)), "all 10 seeds are needed"
+    parts = [pd.read_csv(OUT / f"gate4_seed{s}_rates.csv") for s in range(10)]
+    allr = pd.concat(parts)
+    cnt = allr.groupby("i")["seed"].nunique()
+    elig = cnt.index[cnt == 10]                    # >= 300 trades in every seed
+    g = allr[allr["i"].isin(elig)].groupby("i")
+    N = g["n"].sum()
+    wsum = lambda col: g.apply(lambda d: (d["n"] * d[col]).sum(), include_groups=False) / N  # noqa: E731
+    mean, base = wsum("tp_mean"), wsum("tp_base")
+    var = g.apply(lambda d: ((d["n"] ** 2) * (d["tp_var"] + d["tp_base_var"])).sum(),
+                  include_groups=False) / N ** 2
+    z = (mean - base) / np.sqrt(var)
+    M = len(z)
+    bar = PHI.inv_cdf(1 - 0.05 / (2 * M))
+    c1 = bool(np.abs(z).max() <= bar)
+    k_disc = int((seeds["bh_discoveries"] > 0).sum())
+    c2 = k_disc <= 3
+    L = ["GATE 4 (null world, 14q)",
+         f"eligible combinations (>= {MIN_N} trades in every one of the 10 seeds): M = {M:,}",
+         f"clause 1: max |pooled matched z| = {np.abs(z).max():.3f} vs two-sided family-wise 5% "
+         f"Bonferroni bar z = {bar:.3f} -> {'PASS' if c1 else 'FAIL'}",
+         f"clause 2: seeds with any BH discovery = {k_disc} of 10 (pass if <= 3) -> "
+         f"{'PASS' if c2 else 'FAIL'}; discoveries per seed {seeds.sort_values('seed')['bh_discoveries'].tolist()}",
+         f"report only: pooled z mean {z.mean():+.3f}, SD {z.std(ddof=1):.3f}, share |z| > 2 "
+         f"{100 * (np.abs(z) > 2).mean():.2f}% (about 0, 1 and 4.6% for a correct engine)",
+         f"GATE 4: {'PASS' if c1 and c2 else 'FAIL'}"]
+    text = chr(10).join(L)
+    (OUT / "gate4.txt").write_text(text + chr(10), encoding="utf-8")
+    print(text)
+    return 0 if c1 and c2 else 1
 
 
 # =============================================================== stages
@@ -207,6 +245,8 @@ def run_stage1() -> int:
 
 if __name__ == "__main__":
     cmd = sys.argv[1]
+    if cmd == "gate4eval":
+        sys.exit(eval_gate4())
     if cmd == "gate4":
         seeds = [int(x) for x in sys.argv[2:]] or list(range(10))
         sys.exit(run_gate4(seeds))
