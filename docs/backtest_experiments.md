@@ -2224,3 +2224,18 @@ p10 425, median 1,389, p90 5,405. Design effect (week clustering, 500 sampled): 
 p90 3.05). Stage-1 bar z = 4.68. Take-profit-first rate needed (against 43.4%): 300 trades 62.4%; 425
 59.4%; 1,389 52.2%; 2,000 50.8%; 5,405 47.9%. Power at the median count: true 46% 0%, 48% 1%, 50% 12%,
 52% 45%. Stage-2 bar (Holm over 20) z = 2.81.
+
+STAGE 1 (14f with 14r), [2020-09-01, 2024-07-01) — python -m backtest.a14_run stage1. Plain baseline
+(335,311 member coin-bars): net -26.66 bp per bar, take-profit-first 38.06%. Of 68,200 combinations,
+37,141 have >= 300 trades. Smallest p 2.7e-05 (t 4.04) vs the BH single-discovery threshold
+0.10/68,200 = 1.47e-06 (z 4.68): condition 1 (BH) 0. For context only: condition 2 holds for 894,
+conditions 2-4 for 220; t over eligible combinations mean +0.26, SD 1.10, 5.06% above 2, 77 above 3
+(highly overlapping combinations; the gate-4 null gave a max |z| of 3.69 on 41,871). Best by p:
+#26250 adx<20@1h & macd_x3 & vz>1.5 & btc24h>=3, 364 trades, net +45.8 bp, TP 52.7% vs break-even
+43.6%, t 4.04 — below the bar. STAGE 1 PASS: 0; kept: 0.
+STAGE 2 (14g): no candidate to check. Weekly reporting (14i), the coin-selection/timing split (14r.3)
+and the 2024-10-28 exclusion (14q) apply only to surviving candidates: none.
+RESULT: NEGATIVE. Stop rule 14l applies: the indicator-combination hypothesis is closed for this
+geometry (stop -2%, take-profit +3%, 7-day time stop, long only) on these markets; no new indicators,
+thresholds or exits on this data without a new amendment. The holdout stays sealed (not read, not
+spent). Budget slot 14 used.
