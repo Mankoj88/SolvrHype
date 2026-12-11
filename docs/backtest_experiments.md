@@ -2190,3 +2190,14 @@ types over all their coin-bars (both stages, unconditional, before costs) were p
 take-profit, 54,378 stop, 534 time, 31 cutoff exits. No combination or baseline statistic was printed.
 (2) The screen was timed on 3,000 random combinations of the real world; its statistics were
 discarded unread.
+
+GATE 4 PRE-CHECK (2026-12-11, before any registered seed). A smoke run of the gate-4 pipeline (2
+coins, the first 40 combinations, 10 null seeds, written to a scratch folder) failed clause 1: pooled
+z mean −0.91, SD 2.87, 77.5% with |z| > 2. Diagnosis on null-world BTC: the null paths are iid by
+hour (lag-1 autocorrelation of 1h returns −0.0006, of |r| −0.0044); over 20 seeds, combination
+take-profit rates against the PLAIN unconditional stream show no bias (t between −0.8 and +1.6 for
+own-path and foreign-path signals). The bias comes from the coin-month MATCHED baseline (14e, Q7):
+a combination's trade count in a coin-month depends on signals produced by that month's realized
+path, and the same path sets the month's baseline outcome, so the matched baseline is biased even
+when signals carry no information (trend-following combinations below it, contrarian ones above).
+Gate 4 is not run until the operator decides on the baseline.
