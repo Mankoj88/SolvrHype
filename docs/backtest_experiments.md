@@ -2201,3 +2201,8 @@ a combination's trade count in a coin-month depends on signals produced by that 
 path, and the same path sets the month's baseline outcome, so the matched baseline is biased even
 when signals carry no information (trend-following combinations below it, contrarian ones above).
 Gate 4 is not run until the operator decides on the baseline.
+GATE 4 SMOKE WITH THE 14r BASELINE (same 2 coins, 40 combinations, 10 null seeds, scratch folder):
+pooled z mean −0.161, SD 0.681, share |z| > 2 0.00%; clause 1 max |z| 1.957 vs bar 3.227; no BH
+discovery in any seed. No bias. SD < 1 because the baseline contains the combination's own coin-bars
+(positively correlated errors, variances added): conservative, not biased. Registered gate 4 handed to
+the operator's terminal.

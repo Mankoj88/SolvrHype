@@ -602,26 +602,18 @@ def cluster_var(x: np.ndarray, g: np.ndarray) -> float:
 
 @dataclass
 class Baseline:
-    mu_cm: np.ndarray
-    tp_cm: np.ndarray
-    S: np.ndarray              # cm x week residual sums / n_cm
-    week_index: dict
+    """14r: plain, unmatched bar-level baseline over all member coin-bars of the stage window."""
+    mean: float
+    var: float             # week-clustered variance of the mean
+    tp: float              # take-profit-first rate of the same bars
     n: int
 
 
 def baseline(w: World, win: np.ndarray, net: np.ndarray) -> Baseline:
     rows = np.flatnonzero(win)
-    acc = accept(rows, w.jump)
-    ncm = int(w.cm.max()) + 1
-    cnt = np.bincount(w.cm[acc], minlength=ncm)
-    mu = np.bincount(w.cm[acc], weights=net[acc], minlength=ncm) / np.maximum(cnt, 1)
-    tp = np.bincount(w.cm[acc], weights=(w.kind[acc] == EXIT_TP), minlength=ncm) / np.maximum(cnt, 1)
-    weeks = np.unique(w.week[rows])
-    wi = {int(k): i for i, k in enumerate(weeks)}
-    S = np.zeros((ncm, len(weeks)))
-    res = (net[acc] - mu[w.cm[acc]]) / np.maximum(cnt[w.cm[acc]], 1)
-    np.add.at(S, (w.cm[acc], np.searchsorted(weeks, w.week[acc])), res)
-    return Baseline(mu, tp, S, wi, len(acc))
+    x = net[rows]
+    return Baseline(float(x.mean()), cluster_var(x, w.week[rows]),
+                    float((w.kind[rows] == EXIT_TP).mean()), len(rows))
 
 
 def be_rate(kind: np.ndarray, x: np.ndarray) -> float:
@@ -647,12 +639,7 @@ def combo_stats(w: World, acc: np.ndarray, net: np.ndarray, base: Baseline,
         return out
     mean = float(x.mean())
     var = cluster_var(x, w.week[acc])
-    wcm = np.bincount(w.cm[acc], minlength=len(base.mu_cm)) / n
-    nz = np.flatnonzero(wcm)
-    bmean = float(wcm[nz] @ base.mu_cm[nz])
-    btp = float(wcm[nz] @ base.tp_cm[nz])
-    v = wcm[nz] @ base.S[nz]
-    bvar = float(v @ v)
+    bmean, btp, bvar = base.mean, base.tp, base.var
     se = math.sqrt(max(var, 0) + bvar) if not math.isnan(var) else float("nan")
     t = (mean - bmean) / se if se and se > 0 else float("nan")
     out.update(mean=mean, var=var, base_mean=bmean, base_var=bvar, t=t,
@@ -665,6 +652,7 @@ def combo_stats(w: World, acc: np.ndarray, net: np.ndarray, base: Baseline,
         h1, h2 = x[e < half_ms], x[e >= half_ms]
         out["half1"] = float(h1.mean()) if len(h1) else float("nan")
         out["half2"] = float(h2.mean()) if len(h2) else float("nan")
+        out["share1"], out["share2"] = len(h1) / n, len(h2) / n
     return out
 
 
