@@ -5,14 +5,20 @@ files with plain Python loops (no shared helper, no vectorised path) and compare
 (per pair, per period), the HLP figures and the shortfalls with backtest/output/a15/stage0.json to
 1e-6 relative. Also re-runs the holdout assert independently.
 
+Also re-checks b1 independently (hours where the two paginations differ) and, with --selftest-b1,
+proves that check is sensitive: it copies the stored funding files to a temporary folder, changes one
+hour's rate, confirms exactly that hour is flagged, and deletes the copy. Stored data are not touched.
+
 Usage: python -m backtest.a15_check
+       python -m backtest.a15_check --selftest-b1
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
-import math
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -44,13 +50,56 @@ def hour_of(ms: int) -> dt.datetime:
     return base + H if (t - base) >= dt.timedelta(minutes=30) else base
 
 
+def b1_diff(data: Path, perp: str) -> list[dt.datetime]:
+    """Hours in (T0, T1] where the main and the monthly pagination disagree (value or presence)."""
+    def load(name):
+        m = {}
+        for r in pq.read_table(data / name, columns=["time_ms", "rate_str"]).to_pylist():
+            h = hour_of(r["time_ms"])
+            if T0 < h <= T1 and h not in m:
+                m[h] = r["rate_str"]
+        return m
+    a, b = load(f"funding_{perp}.parquet"), load(f"funding_b1_{perp}.parquet")
+    return sorted(h for h in set(a) | set(b) if a.get(h) != b.get(h))
+
+
+def selftest_b1() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="a15_b1_"))
+    try:
+        for perp in PERP.values():
+            for n in (f"funding_{perp}.parquet", f"funding_b1_{perp}.parquet"):
+                shutil.copy(DATA / n, tmp / n)
+        target = dt.datetime(2025, 12, 15, 13, tzinfo=UTC)
+        t = pq.read_table(tmp / "funding_b1_ETH.parquet").to_pylist()
+        hit = [r for r in t if hour_of(r["time_ms"]) == target]
+        assert len(hit) == 1
+        hit[0]["rate_str"] = "0.0000126" if hit[0]["rate_str"] != "0.0000126" else "0.0000125"
+        import pyarrow as pa
+        pq.write_table(pa.Table.from_pylist(t, schema=pq.read_schema(tmp / "funding_b1_ETH.parquet")),
+                       tmp / "funding_b1_ETH.parquet")
+        got = {perp: b1_diff(tmp, perp) for perp in PERP.values()}
+        ok = got["ETH"] == [target] and all(not v for k, v in got.items() if k != "ETH")
+        print(f"b1 self-test: changed ETH {target}; flagged {{{', '.join(f'{k}: {[str(h) for h in v]}' for k, v in got.items())}}}"
+              f" -> {'PASS' if ok else 'FAIL'}")
+        return 0 if ok else 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def close(a: float, b: float, tol: float = 1e-6) -> bool:
     return abs(a - b) <= tol * max(1.0, abs(a), abs(b))
 
 
 def main() -> int:
+    if "--selftest-b1" in sys.argv[1:]:
+        return selftest_b1()
     s0 = json.loads(S0.read_text())
     bad: list[str] = []
+    for perp in PERP.values():
+        d = b1_diff(DATA, perp)
+        print(f"b1 (independent) {perp}: {len(d)} differing hours")
+        if d:
+            bad.append(f"b1 {perp}")
 
     # holdout assert, independent
     hold_ms = int(HOLD.timestamp() * 1000)
