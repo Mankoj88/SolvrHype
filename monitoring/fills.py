@@ -109,6 +109,43 @@ def _finalize(pos):
     return pos
 
 
+def _signed_end(f) -> float:
+    sz = float(f["sz"])
+    return float(f.get("startPosition") or 0.0) + (sz if f.get("side") == "B" else -sz)
+
+
+def _execution_order(fs: list) -> list:
+    """Sort one coin's fills by time; fills sharing a millisecond are chained
+    by startPosition (each starts where the previous one ended). tid is NOT
+    execution order: sorting by it can put a 0.4 close before the 28.8 close
+    that preceded it, splitting one position into a phantom pair."""
+    fs = sorted(fs, key=lambda f: (int(f["time"]), int(f.get("tid") or 0)))
+    out, i = [], 0
+    while i < len(fs):
+        j = i
+        while j < len(fs) and int(fs[j]["time"]) == int(fs[i]["time"]):
+            j += 1
+        group = fs[i:j]
+        if len(group) > 1:
+            pos = _signed_end(out[-1]) if out else None
+            if pos is None:
+                ends = [_signed_end(f) for f in group]
+                heads = [f for f in group
+                         if not any(abs(float(f.get("startPosition") or 0) - e) <= _EPS for e in ends)]
+                pos = float((heads or group)[0].get("startPosition") or 0.0)
+            chained, rest = [], list(group)
+            while rest:
+                k = next((n for n, f in enumerate(rest)
+                          if abs(float(f.get("startPosition") or 0.0) - pos) <= 1e-7 * max(1.0, abs(pos))), 0)
+                f = rest.pop(k)
+                chained.append(f)
+                pos = _signed_end(f)
+            group = chained
+        out.extend(group)
+        i = j
+    return out
+
+
 def reconstruct_positions(fills: list) -> list:
     """Split perp fills into flat→open→flat position cycles per coin, using each
     fill's startPosition (robust to gaps). A position already open at the start
@@ -121,7 +158,7 @@ def reconstruct_positions(fills: list) -> list:
             by_coin.setdefault(f["coin"], []).append(f)
     out = []
     for coin, fs in by_coin.items():
-        fs.sort(key=lambda f: (int(f["time"]), int(f.get("tid") or 0)))
+        fs = _execution_order(fs)
         cur = None
         for f in fs:
             sz = float(f["sz"])

@@ -94,3 +94,17 @@ class TestPaging:
         out = F.fetch_fills_by_time("0xabc", 0, post=post)
         assert [f["tid"] for f in out] == [1, 2, 3, 33, 4]
         assert calls[0] == 0 and len(calls) >= 2
+
+
+def test_same_millisecond_fills_follow_start_position_not_tid():
+    """Real case (ZRO): the 28.8 close executed before the 0.4 close in the same
+    ms but has the larger tid. Ordering by tid split one flat round trip into a
+    phantom -$45 position."""
+    from monitoring import fills as F
+    base = {"coin": "ZRO", "feeToken": "USDC", "closedPnl": "0", "dir": "x", "hash": "h"}
+    fs = [dict(base, time=1, side="B", px="1.5868", sz="29.2", startPosition="0.0", fee="0.02", tid=5, oid=1),
+          dict(base, time=2, side="A", px="1.5869", sz="0.4", startPosition="0.4", fee="0", tid=1, oid=2),
+          dict(base, time=2, side="A", px="1.587", sz="28.8", startPosition="29.2", fee="0.02", tid=9, oid=2)]
+    ps = F.reconstruct_positions(fs)
+    assert len(ps) == 1 and not ps[0]["truncated"]
+    assert ps[0]["gross_pnl"] == pytest.approx(0.4 * 0.0001 + 28.8 * 0.0002)
