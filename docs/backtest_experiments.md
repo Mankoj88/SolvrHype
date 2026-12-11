@@ -2239,3 +2239,63 @@ RESULT: NEGATIVE. Stop rule 14l applies: the indicator-combination hypothesis is
 geometry (stop -2%, take-profit +3%, 7-day time stop, long only) on these markets; no new indicators,
 thresholds or exits on this data without a new amendment. The holdout stays sealed (not read, not
 spent). Budget slot 14 used.
+
+---
+
+## Amendment 15 — Stage 0 (can't-pass bound) — 2026-12-11
+
+Registered as commit dc66a2f before any A15 data was read. Train only; holdout sealed (not read, not
+spent). No account data read. Tools: backtest/a15_data.py, a15_stage0.py, a15_check.py (no engine).
+
+DATA (python -m backtest.a15_data, 10.5 min, over the 5-min estimate because of the API weight limit):
+HL funding HYPE 11,558 h from 2024-12-05, BTC/ETH/SOL 24,750 h each from 2023-05-12, all to
+2026-03-31 23:00; 1d candles (perps; spot @107/@142/@151/@156), 0 rows dropped by the cut; HLP
+vaultDetails allTime 105 points, 20 dropped by the cut in memory, 85 kept (14-day spacing); DefiLlama:
+no pool with project ~hyperliquid and symbol HLP, so the soft external check is unavailable. Holdout
+assert PASS (17 files), re-run independently by a15_check: PASS.
+
+UNIVERSE (15c): HYPE/HYPE, UBTC/BTC, UETH/ETH, USOL/SOL all present in Reservoir 2025-08-01; K_p = 250.
+WINDOW: settlements in (2025-08-01 00:00, 2026-03-31 23:00] = 5,831 h. Midpoint 2025-11-30 11:30;
+nearest HLP point 2025-11-26 23:44 -> M = 2025-11-26 23:00. Half 1: 2,831 h; half 2: 3,000 h.
+
+HLP (15f; points nearest each boundary; flow-corrected): full 2025-08-06 -> 2026-03-18, +19.22%,
+annualized +31.32%; half 1 -> 2025-11-26, +10.82%, ann. +35.27%; half 2, +7.58%, ann. +24.71%.
+b3 (internal only): both series at all 85 points, max spacing 14.01 d, CONSISTENT.
+
+CHECKS: b1 monthly re-pagination identical hour by hour for all four perps (a first run reported
+False from an index-resolution bug in the comparison; the data had 0 differences; fixed, re-run).
+b2 modal rate exactly 0.0000125 for all four; share of hours at it HYPE 73.8%, BTC 58.3%, ETH 53.5%,
+SOL 39.8%; 0 missing, 0 duplicated hours. c PASS (bound per pair and period, HLP, shortfalls, verdict
+reproduced to 1e-6). d funding part / interest-only anchor (18.22 USD on K_p): HYPE 1.24, BTC 0.80,
+ETH 0.80, SOL 0.61 — SOL's gap over a third is its funding regime: 35.9% negative hours (removed by
+the bound) and only 39.8% at the anchor.
+
+BOUND per pair (USD on K_p = 250; basis allowance a = 1% floor in every period, every pair):
+            full    half1   half2
+  HYPE     25.17    15.40   12.43
+  UBTC     17.08    11.44    8.25
+  UETH     17.05    10.66    9.00
+  USOL     13.63     9.89    6.34
+STOP RULE (15e):     U      VPS    U-VPS   max(HLP,0)xK   shortfall
+  full             72.93   87.87  -14.93       208.49      +223.42  > 10 -> STOP
+  half 1           47.39   42.66    4.73       113.97      +109.24  > 10 -> STOP
+  half 2           36.02   45.21   -9.19        84.61       +93.80  > 10 -> STOP
+(U annualized on K: 10.96% / 14.66% / 10.52%; hurdle 31.32% / 35.27% / 24.71%.)
+VERDICT: STOPPED. Amendment 15 FAILS at Stage 0 in all three periods; no engine is built and the
+amendment is closed. Even with free perfect-foresight exits from negative hours, zero fees and
+spreads and a basis allowance, the carry earned about a third of HLP, and at K = 1,000 the VPS alone
+exceeds the full-window bound.
+
+CONTEXT (report only):
+- Capacity: r_U - max(r_HLP, 0) < 0, so there is no break-even capital even for the bound.
+- Median daily spot volume in the window: HYPE 97.2 M, UBTC 59.0 M, UETH 23.3 M, USOL 11.4 M USD;
+  first spot days 2024-11-29, 2025-02-03, 2025-03-26, 2025-05-10.
+- Own longest windows (annualized on K_p): HYPE 32.74% (from 2024-12-05, a 1.79%); USOL 9.94%
+  (a 1.08%); UETH 92.54% and UBTC 594,041% are not meaningful: their allowance is set by listing-day
+  spot prints (UBTC spot up to 83x the perp on 11 days 2025-02-03..13; UETH one day at 2025-03-26).
+- Funding-only, notional 1, annualized mean / positive-only / negative-hour share / their cost:
+  HYPE all 24.89% / 25.87% / 4.9% / -0.99% (2025 22.07%, 2026 Q1 8.58%); BTC all 15.36% / 16.85% /
+  11.4% / -1.49% (2025 10.63%, 2026 Q1 3.54%); ETH all 15.42% / 17.20% / 12.7% / -1.78% (2025 8.53%,
+  2026 Q1 4.21%); SOL all 13.54% / 18.88% / 22.9% / -5.34% (2025 5.31%, 2026 Q1 -7.76%).
+- Primary window negative hours and their cost on K_p: HYPE 7.2% / -2.41, UBTC 15.2% / -1.91,
+  UETH 15.2% / -2.25, USOL 35.9% / -11.16 USD.
