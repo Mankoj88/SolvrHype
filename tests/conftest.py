@@ -180,6 +180,10 @@ def mock_hl_info(fake_meta_with_ctx, sample_candles_df):
     info.all_mids = MagicMock(return_value={
         "BTC": "65000.0", "ETH": "3500.0", "SOL": "150.0", "ARB": "1.20"
     })
+    # Bug D: reconcile queries live resting SL orders via frontend_open_orders.
+    # Default to "no live orders" so reconcile places a fresh SL where needed.
+    info.frontend_open_orders = MagicMock(return_value=[])
+    info.open_orders = MagicMock(return_value=[])
     return info
 
 
