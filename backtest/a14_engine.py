@@ -483,7 +483,7 @@ def build_world(syms: list[str] | None = None, end: pd.Timestamp = CUT, path_ove
     uni = pd.read_csv(A12 / "universe.csv")
     mm = member_months(uni)
     vr = rank_by_month(uni)
-    syms = sorted(syms or [s for s in mm if any(m >= E0 - pd.offsets.MonthBegin(1) for m in mm[s])])
+    syms = sorted(syms or [s for s in mm if any(m >= E0 for m in mm[s])])   # member inside E (14s)
     if bars_override is not None:
         kb = bars_override("BTCUSDT")
         btc = btc_from_bars(kb)
@@ -677,6 +677,30 @@ def holm(p: np.ndarray, alpha: float) -> np.ndarray:
         else:
             break
     return rej
+
+
+def required_inputs(syms) -> list[Path]:
+    """Every file a build over `syms` reads (A12 universe, 1h klines and funding; A14 5m)."""
+    req = [A12 / "universe.csv"]
+    for s in syms:
+        req += [A12 / "binance_1h" / f"{s}.parquet", A12 / "binance_funding" / f"{s}.parquet",
+                D.OUT / f"{s}.parquet"]
+    return req
+
+
+def preflight(syms, extra=()) -> None:
+    """Fail BEFORE any long computation if an input is missing (14s)."""
+    missing = [str(p) for p in [*required_inputs(syms), *extra] if not Path(p).exists()]
+    if missing:
+        nl = chr(10) + "  "
+        raise SystemExit("PRE-FLIGHT FAILED, nothing was computed; missing inputs:" + nl
+                         + nl.join(missing))
+    log(f"pre-flight: {len(syms)} symbols, all {len(required_inputs(syms)) + len(extra)} inputs present")
+
+
+def row_symbols(w: World) -> list[str]:
+    """Symbols that actually have rows (member coin-bars inside E)."""
+    return [w.syms[i] for i in np.unique(w.sym)]
 
 
 def combo_mask(w: World, combo, win: np.ndarray) -> np.ndarray:

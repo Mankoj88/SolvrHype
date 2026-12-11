@@ -2066,3 +2066,17 @@ MATCHED BASELINE and its uses in 14f (conditions 1 and 2):
    baseline).
 4. Gate 4 (14q) uses this baseline for clause 1's matched comparison. It runs only if a smoke run
    with this baseline shows no bias (pooled z SD near 1).
+
+### 14s. Symbol list and input pre-flight — 2026-12-11, before any seed ran
+The operator's first gate-4 run stopped at start-up (FileNotFoundError, VETUSDT 5m); nothing was
+computed and no output was written. VETUSDT was a top-10 member only in 2020-07 and 2020-08, before
+E0 = 2020-09-01, so it has no member coin-bar in either stage and the 5m plan (members with a month
+inside E: 93 symbols) correctly skipped it. The engine's default symbol list used "a member month
+from 2020-08 on" and so kept VETUSDT (94 symbols); the real world gave it zero rows, but the null
+world reads 5m data before checking for rows. Fixed: the symbol list is "a member month inside E"
+(93 symbols, identical to the 5m plan), and the gate-4 runner takes the symbols that have rows.
+VETUSDT is excluded consistently from gate 4 and stages 1–2; no result changes, since it never had
+a row. Coverage: every stage row has 5m data except one LUNAUSDT row (entry 2022-05-13 07:00, during
+its collapse) with no 5m entry bar, which is excluded from every mask and the baseline by the
+entry-bar flag (as in the world build). The gate-4 and stage runners now check that every required
+input exists (A12 universe, 1h klines and funding, A14 5m, the world cache) before any computation.

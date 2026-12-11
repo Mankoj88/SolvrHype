@@ -2206,3 +2206,6 @@ pooled z mean −0.161, SD 0.681, share |z| > 2 0.00%; clause 1 max |z| 1.957 vs
 discovery in any seed. No bias. SD < 1 because the baseline contains the combination's own coin-bars
 (positively correlated errors, variances added): conservative, not biased. Registered gate 4 handed to
 the operator's terminal.
+GATE 4 FIRST ATTEMPT (operator's terminal): stopped at start-up on a missing VETUSDT 5m file; nothing
+computed, no output written (backtest/output/a14 holds no gate-4 file). Cause and fix in note 14s;
+pre-flight now passes (93 symbols, 280 inputs).

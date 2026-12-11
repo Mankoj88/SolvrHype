@@ -163,7 +163,8 @@ def null_paths(sym: str, seed: int):
 
 def run_gate4(seeds=range(10)) -> int:
     real = G.load_world()
-    syms = real.syms
+    syms = E.row_symbols(real)                  # symbols with member coin-bars inside E (14s)
+    E.preflight(syms)
     prev = OUT / "gate4_seeds.csv"
     res = pd.read_csv(prev).to_dict("records") if prev.exists() else []
     res = [r for r in res if r["seed"] not in set(seeds)]
@@ -232,6 +233,7 @@ def eval_gate4() -> int:
 # =============================================================== stages
 
 def run_stage1() -> int:
+    E.preflight([], extra=[G.CACHE])
     w = G.load_world()
     net = w.net
     df = screen(w, net, *E.S1, half=E.S1_HALF)
