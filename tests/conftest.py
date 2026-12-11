@@ -38,6 +38,14 @@ def isolate_env(monkeypatch, tmp_path):
     monkeypatch.setenv("SOLVIRA_LOG_DIR", str(tmp_path / "logs"))
 
     (tmp_path / "logs").mkdir(exist_ok=True)
+
+    # Modules that resolved data/ paths at import time ignore the env vars
+    # above; point them at tmp too, or tests write into the real data/ folder
+    # (universe ctx snapshots and the OI tracker's history).
+    import config
+    import strategy.indicators_derivative as ind_deriv
+    monkeypatch.setattr(config, "CTX_SNAPSHOT_DIR", tmp_path / "ctx_snapshots")
+    monkeypatch.setattr(ind_deriv, "DATA_DIR", tmp_path)
     yield
 
 
