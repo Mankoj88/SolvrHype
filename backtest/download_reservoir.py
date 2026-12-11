@@ -33,6 +33,7 @@ PROGRESS_EVERY = 20
 SLEEP_BETWEEN_DOWNLOADS = 0.1
 DEFAULT_START = "2025-07-31"          # earliest partition on S3 (FINDINGS 6.1)
 UPDATE_LAG_DAYS = 2
+LAST_TRAIN_DAY = "2026-03-31"         # holdout (>= 2026-04-01) is sealed: never re-download it
 
 HERE = Path(__file__).resolve().parent
 DATA_DIR = HERE / "data_local"
@@ -122,7 +123,10 @@ def main():
     today = dt.datetime.now(dt.timezone.utc).date()
     default_end = min(dt.date.fromisoformat(max(available)),
                       today - dt.timedelta(days=UPDATE_LAG_DAYS)).isoformat()
-    end = args.end or default_end
+    end = min(args.end or default_end, LAST_TRAIN_DAY)
+    if args.end and args.end > LAST_TRAIN_DAY:
+        print(f"--end {args.end} capped at {LAST_TRAIN_DAY}: holdout days are sealed "
+              "(data_local/holdout_sealed/) and never downloaded again")
     try:
         dates = list(daterange(args.start, end))
     except ValueError as e:

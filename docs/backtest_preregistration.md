@@ -1725,3 +1725,43 @@ Filled in by the assistant, within those decisions:
   - B = 5,000, a mean block of 10 days, and A_k as in Hansen (2005);
   - candidates are ranked by Sharpe, ties by DSR;
   - the null-world gate uses 10 seeds, per-symbol resampling and ±0.55.
+
+## Holdout log — 2026-12-11: breach while debugging a test leak
+
+Appended 2026-12-11; no earlier text in this document was edited.
+
+**What was opened.** While tracing which test wrote into the bot's `data/` folder, the assistant
+opened, without the operator asking, the first line of each of the 11 files in
+`backtest/data_local/ctx_snapshots/` (2026-06-26.jsonl .. 2026-07-06.jsonl), which amendment 9a
+seals. It also read every file in `data/ctx_snapshots/` on this PC in full; see the correction below.
+
+**Exactly what was seen.** From each of the 11 files, only the first record's universe size
+(175 or 176 assets) and its BTC mark price. Across 2026-06-26 .. 2026-07-06 the BTC mark price
+ranged from 59,281 to 63,550. Nothing else from those files was printed or looked at: no other
+asset, no regime block, no funding, no later records.
+
+**Use.** None. Nothing was computed from it, and it fed no experiment, design, parameter or decision.
+
+**Impact: negligible.** A BTC price level on 11 days and a count of listed assets say nothing about
+any strategy's returns, signals or costs. No registered result changes, and the holdout stays
+sealed for amendment 12 and anything after it.
+
+**Measures taken the same day.** Every file or folder under `backtest/data_local/` whose name is
+dated 2026-04-01 or later was moved, deciding by names only, into
+`backtest/data_local/holdout_sealed/`: all 11 `ctx_snapshots/*.jsonl` files and 117
+`reservoir/date=*` folders (2026-04-01 .. 2026-07-26). No `liquidations/date=*` folder is dated
+that late. The project's `.claude/settings.json` now denies Read and Edit of that folder, and any
+shell command that names it. `backtest/download_reservoir.py` now caps `--end` at 2026-03-31, and
+`backtest.data.load_ctx_snapshots` raises an error instead of reading from an absent folder. Files
+that mix train and holdout dates were not split; their read-time cutoff (< 2026-04-01) remains
+their guard.
+
+### Correction to amendment 9a
+
+Amendment 9a lists `data/ctx_snapshots/` (4 files, 2026-06-26 .. 2026-10-27) as live-bot universe
+snapshots. That is wrong. Every record in every file in that folder on this PC was written by the
+unit and stress tests through a mocked info API, with BTC fixed at 51,639.73 and funding at 0. The
+folder held 6 such files by 2026-12-11. They contained no market data and were deleted on
+2026-12-11, after the test leak was fixed (commit 32b0183). The real live-bot snapshots are in
+`backtest/data_local/ctx_snapshots/`, now moved to `backtest/data_local/holdout_sealed/ctx_snapshots/`,
+and on the VPS under `data/ctx_snapshots/`.

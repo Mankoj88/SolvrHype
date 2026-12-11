@@ -12,7 +12,10 @@
       "Bash(less .env*)",
       "Bash(more .env*)",
       "Bash(source .env*)",
-      "Bash(age -d *)"
+      "Bash(age -d *)",
+      "Read(**/holdout_sealed/**)",
+      "Edit(**/holdout_sealed/**)",
+      "Bash(*holdout_sealed*)"
     ]
   }
 }
