@@ -21,14 +21,18 @@ What it does
     exchange fill (dry-run / phantom);
   * totals: P&L as logged vs P&L from fills (gross, fees, funding).
 
-Usage (on the VPS, from the repo root, bot can keep running):
-    python analysis/retro_cost_check.py --db data/trades.db \
-        --account 0xYOURACCOUNT --json /tmp/retro_cost.json
---account defaults to $HYPERLIQUID_ACCOUNT. Needs only `requests`.
+Usage: run against a COPY of the trades DB, never the live file:
+    python analysis/retro_cost_check.py --db /tmp/solvira-copy.db \
+        --account 0xMAIN_ACCOUNT_ADDRESS --json /tmp/retro_cost.json
+--account is required (typed in; no env fallback). Needs only `requests`.
+
+Safety: imports only monitoring.fills and monitoring.costs (no config, no
+trade_logger), opens the DB with SQLite mode=ro (cannot create or migrate),
+refuses a path that does not exist, and refuses a DB sitting next to a
+positions_state.json (that is the live bot's data folder).
 """
 import argparse
 import json
-import os
 import sqlite3
 import statistics
 import sys
@@ -96,7 +100,8 @@ def summarize(xs):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--db", required=True, help="trades SQLite DB (opened read-only)")
-    ap.add_argument("--account", default=os.getenv("HYPERLIQUID_ACCOUNT"))
+    ap.add_argument("--account", required=True,
+                    help="main account address (0x..., 42 chars) that holds the positions")
     ap.add_argument("--base-url", default=F.MAINNET_URL)
     ap.add_argument("--expect-from", default="2026-06-01",
                     help="date the fill history must reach back to (default 2026-06-01)")
@@ -104,8 +109,15 @@ def main(argv=None):
                     help="date of the last strategy-config change (git 03d0d50)")
     ap.add_argument("--json", help="also write the full result as JSON here")
     a = ap.parse_args(argv)
-    if not a.account:
-        ap.error("--account or $HYPERLIQUID_ACCOUNT required")
+    acct = a.account.strip()
+    if not (acct.startswith("0x") and len(acct) == 42):
+        ap.error("--account must be a 0x... address of 42 characters")
+    a.account = acct
+    db = Path(a.db)
+    if not db.is_file():
+        ap.error(f"--db {db} does not exist (nothing is created)")
+    if (db.resolve().parent / "positions_state.json").exists():
+        ap.error(f"--db {db} is in the live bot's data folder; make a copy first")
 
     now_ms = int(time.time() * 1000)
     out = {"disclaimer": DISCLAIMER, "generated_utc": ms_iso(now_ms)}
@@ -265,8 +277,36 @@ def main(argv=None):
     print(f"    + unlogged exchange positions: ${c['their_net_pnl_usd']:+.2f}  → account-level net from fills "
           f"${t['fills_net_usd'] + c['their_net_pnl_usd']:+.2f}")
 
-    # 6. Proposed report-period start
+    # 5b. Entry notional per month (fixed capital base sanity check)
     since = date.fromisoformat(a.config_since)
+    by_month: dict = {}
+    for e in exp:
+        if e["truncated"] or not e["entry_vwap"] or not e["open_time_ms"]:
+            continue
+        m = datetime.fromtimestamp(e["open_time_ms"] / 1000, tz=timezone.utc).strftime("%Y-%m")
+        by_month.setdefault(m, []).append(e["entry_vwap"] * e["size"])
+    months = {m: {"n": len(v), "median": statistics.median(v), "min": min(v), "max": max(v)}
+              for m, v in sorted(by_month.items())}
+    in_period = {m: s for m, s in months.items() if m >= since.strftime("%Y-%m")}
+    meds = [s["median"] for s in in_period.values()]
+    drift = (max(meds) / min(meds) - 1) if len(meds) >= 2 and min(meds) > 0 else None
+    out["entry_notional_by_month"] = {"months": months, "period_from": a.config_since,
+                                      "median_drift_in_period": drift,
+                                      "flag_over_20pct": bool(drift is not None and drift > 0.20)}
+    print("\n[5b] Entry notional per position, by month (USD)")
+    for m, s in months.items():
+        mark = "" if m in in_period else "  (before period)"
+        print(f"    {m}: n={s['n']:3d} median={s['median']:8.2f} min={s['min']:8.2f} "
+              f"max={s['max']:8.2f}{mark}")
+    if drift is None:
+        print("    drift: n/a (fewer than 2 months in the period)")
+    else:
+        print(f"    monthly-median drift within period: {drift:+.0%}"
+              + ("  ** >20%: position size moved; a fixed capital base would distort "
+                 "Sharpe/drawdown - consider splitting the report period **"
+                 if drift > 0.20 else "  (within 20%)"))
+
+    # 6. Proposed report-period start
     firsts = sorted(e["open_time_ms"] for _, e in live
                     if datetime.fromtimestamp(e["open_time_ms"] / 1000, tz=timezone.utc).date() >= since)
     first_any = sorted(e["open_time_ms"] for e in exp if e["open_time_ms"])
