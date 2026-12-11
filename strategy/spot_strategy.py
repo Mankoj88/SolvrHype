@@ -363,6 +363,8 @@ class SpotStrategy(BaseStrategy):
                 asset=asset,
                 price=details["close"],
                 timestamp_ms=details["ts_ms"],
+                decided_at_ms=int(time.time() * 1000),
+                price_candle_close_ms=details["ts_ms"] + TIMEFRAME_MS[SPOT["timeframe"]],
                 reason="spot:below_ema60+ema_cross+green+stoch_xover+macd_turn+vol_burst",
                 indicators_snapshot={
                     "stoch_k": details["stoch_k"],

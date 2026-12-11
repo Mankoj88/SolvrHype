@@ -10,7 +10,13 @@ A negative value means the fill was better than the reference.
 
 Two references per fill:
   * decision price  — the price the strategy actually used to decide
-                      (entry: signal.price; exit: current_price from all_mids).
+                      (entry: signal.price = close of the last CLOSED 5m
+                      candle; exit: current_price from all_mids).
+                      Decision TIME is the wall clock when the bot decided
+                      (entry: signal.decided_at_ms; exit: all_mids fetch time).
+                      For entries the candle's close time is kept separately
+                      (entry_price_candle_close_utc); a candle's open time is
+                      never used as a decision time.
                       Shortfall vs this = TOTAL cost incl. the bot's own delay.
   * book mid        — top-of-book mid from an l2Book snapshot near send time.
                       Shortfall vs this = EXECUTION cost; it splits into
@@ -28,7 +34,8 @@ BOOK_BEFORE_SEND = "before_send"
 
 # Whitelist of the v4 cost columns (also used to build the INSERT safely).
 ENTRY_COST_COLUMNS = (
-    "entry_signal_px", "entry_signal_time_utc", "entry_send_time_utc",
+    "entry_decision_px", "entry_decision_time_utc", "entry_price_candle_close_utc",
+    "entry_send_time_utc",
     "entry_book_bid", "entry_book_ask", "entry_book_mid", "entry_book_time_utc",
     "entry_book_fetch_ms", "entry_book_timing",
     "entry_fill_px",
@@ -130,7 +137,7 @@ def row_net_pnl(row: dict) -> tuple:
 
 
 def _leg(prefix: str, is_buy: bool, decision_px, decision_time_ms, send_time_ms,
-         book: Optional[dict], fill_px) -> dict:
+         book: Optional[dict], fill_px, candle_close_ms=None) -> dict:
     book = book or {}
     bid, ask, mid = book.get("bid"), book.get("ask"), book.get("mid")
     timing = book.get("timing")
@@ -146,21 +153,21 @@ def _leg(prefix: str, is_buy: bool, decision_px, decision_time_ms, send_time_ms,
         f"{prefix}_half_spread_bps": half_spread_bps(bid, ask),
         f"{prefix}_is_book_bps": shortfall_bps(is_buy, fill_px, mid),
     }
+    d[f"{prefix}_decision_px"] = float(decision_px) if _valid_px(decision_px) else None
+    d[f"{prefix}_decision_time_utc"] = ms_to_iso(decision_time_ms)
+    d[f"{prefix}_is_decision_bps"] = shortfall_bps(is_buy, fill_px, decision_px)
     if prefix == "entry":
-        d["entry_signal_px"] = float(decision_px) if _valid_px(decision_px) else None
-        d["entry_signal_time_utc"] = ms_to_iso(decision_time_ms)
-        d["entry_is_decision_bps"] = shortfall_bps(is_buy, fill_px, decision_px)
-    else:
-        d["exit_decision_px"] = float(decision_px) if _valid_px(decision_px) else None
-        d["exit_decision_time_utc"] = ms_to_iso(decision_time_ms)
-        d["exit_is_decision_bps"] = shortfall_bps(is_buy, fill_px, decision_px)
+        d["entry_price_candle_close_utc"] = ms_to_iso(candle_close_ms)
     return d
 
 
-def entry_cost(is_long: bool, signal_px, signal_time_ms, send_time_ms,
-               book: Optional[dict], fill_px) -> dict:
-    """Entry leg: a long entry is a buy, a short entry is a sell."""
-    return _leg("entry", is_long, signal_px, signal_time_ms, send_time_ms, book, fill_px)
+def entry_cost(is_long: bool, decision_px, decision_time_ms, send_time_ms,
+               book: Optional[dict], fill_px, candle_close_ms=None) -> dict:
+    """Entry leg: a long entry is a buy, a short entry is a sell.
+    decision_time_ms = wall clock of the decision; candle_close_ms = close time
+    of the candle the decision price came from (if any)."""
+    return _leg("entry", is_long, decision_px, decision_time_ms, send_time_ms, book,
+                fill_px, candle_close_ms)
 
 
 def exit_cost(is_long: bool, decision_px, decision_time_ms, send_time_ms,

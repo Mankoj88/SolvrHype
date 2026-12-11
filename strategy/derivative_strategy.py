@@ -256,6 +256,8 @@ class DerivativeStrategy(BaseStrategy):
             asset=asset,
             price=current_price,
             timestamp_ms=now_ms,
+            decided_at_ms=int(time.time() * 1000),
+            price_candle_close_ms=int(df.index[-2]) + TIMEFRAME_MS[DERIVATIVE["timeframe"]],
             reason=f"deriv:{'early' if early else 'confirmed'}_long",
             indicators_snapshot={
                 "entry_mode": "early" if early else "confirmed",
@@ -301,6 +303,8 @@ class DerivativeStrategy(BaseStrategy):
             asset=asset,
             price=current_price,
             timestamp_ms=now_ms,
+            decided_at_ms=int(time.time() * 1000),
+            price_candle_close_ms=int(df.index[-2]) + TIMEFRAME_MS[DERIVATIVE["timeframe"]],
             reason=f"deriv:{'early' if early else 'confirmed'}_short",
             indicators_snapshot={
                 "entry_mode": "early" if early else "confirmed",

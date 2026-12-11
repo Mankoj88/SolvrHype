@@ -19,6 +19,9 @@ class TradeSignal:
     is_long: bool = True
     suggested_sl_price: Optional[float] = None
     sl_mode: str = "pct"                        # "pct" | "swing_low" | "swing_high"
+    # Observability only (cost logging) — no decision may read these.
+    decided_at_ms: Optional[int] = None         # wall clock when the strategy decided
+    price_candle_close_ms: Optional[int] = None # close time of the candle `price` came from
 
 
 class BaseStrategy(ABC):

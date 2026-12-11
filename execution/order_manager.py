@@ -580,6 +580,10 @@ class OrderManager:
 
     def execute_entry(self, signal: TradeSignal, size_usd: float) -> bool:
         """Execute market open + place stop loss order."""
+        # Cost logging only: decision wall clock from the strategy; fall back to
+        # now (start of execute_entry) for signals built without it.
+        decided_ms = getattr(signal, "decided_at_ms", None) or int(time.time() * 1000)
+        candle_close_ms = getattr(signal, "price_candle_close_ms", None)
         if size_usd < MIN_POSITION_SIZE_USD:
             logger.warning(f"Skip {signal.asset}: size ${size_usd:.2f} < min")
             return False
@@ -630,7 +634,7 @@ class OrderManager:
                 indicators_snapshot=signal.indicators_snapshot,
                 entry_cost=self._safe_cost(
                     _costs.entry_cost, signal.is_long, signal.price,
-                    signal.timestamp_ms, int(time.time() * 1000), None, None),
+                    decided_ms, int(time.time() * 1000), None, None, candle_close_ms),
             )
             self._save_state()
             return True
@@ -696,7 +700,7 @@ class OrderManager:
                 indicators_snapshot=signal.indicators_snapshot,
                 entry_cost=self._safe_cost(
                     _costs.entry_cost, signal.is_long, signal.price,
-                    signal.timestamp_ms, send_ms, book, actual_price),
+                    decided_ms, send_ms, book, actual_price, candle_close_ms),
             )
 
             sl_oid = self._place_stop_loss(signal.asset, actual_size, sl_price, signal.is_long)

@@ -213,7 +213,7 @@ class TestBookFetchNeverBlocks:
         om.exchange.market_open.assert_called_once()
         ec = om.positions["BTC"].entry_cost
         assert ec["entry_book_mid"] is None and ec["entry_book_timing"] is None
-        assert ec["entry_signal_px"] == 100.0
+        assert ec["entry_decision_px"] == 100.0
         assert ec["entry_fill_px"] == 100.05
         assert ec["entry_is_decision_bps"] == pytest.approx(5.0)
 
@@ -239,7 +239,7 @@ def _open_pos(om, **kw):
     base = dict(asset="BTC", entry_price=100.0, entry_size_coin=1.0, entry_size_usd=100.0,
                 entry_time_ms=int(time.time() * 1000) - 60_000, tp_levels_remaining=[],
                 remaining_size_coin=1.0, current_sl_price=95.0, initial_sl_price=95.0,
-                entry_cost={"entry_signal_px": 100.0, "entry_fill_px": 100.0})
+                entry_cost={"entry_decision_px": 100.0, "entry_fill_px": 100.0})
     base.update(kw)
     om.positions["BTC"] = Position(**base)
 
@@ -333,4 +333,57 @@ class TestRowWrittenEndToEnd:
         assert row["exit_price"] == 100.0            # unchanged: still the decision mid
         assert row["exit_fill_px"] == pytest.approx(99.80)
         assert row["exit_is_decision_bps"] == pytest.approx(20.0)
-        assert row["entry_signal_px"] == 100.0
+        assert row["entry_decision_px"] == 100.0
+
+
+# ------------------------------------------------- entry decision time (v4)
+class TestEntryDecisionTime:
+    def test_decision_time_is_wall_clock_and_candle_close_kept_apart(self, om, monkeypatch):
+        monkeypatch.setattr(om_mod, "_fetch_l2_top", lambda *a, **k: _book())
+        om.exchange.market_open = MagicMock(return_value=_fill("100.0"))
+        sig = _signal()
+        sig.timestamp_ms = 1_700_000_000_000             # candle OPEN time (spot)
+        sig.decided_at_ms = 1_700_000_312_345            # wall clock at decision
+        sig.price_candle_close_ms = 1_700_000_300_000    # open + 5m
+        assert om.execute_entry(sig, size_usd=100.0)
+        ec = om.positions["BTC"].entry_cost
+        assert ec["entry_decision_time_utc"] == costs.ms_to_iso(1_700_000_312_345)
+        assert ec["entry_price_candle_close_utc"] == costs.ms_to_iso(1_700_000_300_000)
+        assert costs.ms_to_iso(1_700_000_000_000) not in (
+            ec["entry_decision_time_utc"], ec["entry_price_candle_close_utc"])
+
+    def test_signal_without_decision_time_falls_back_to_now(self, om, monkeypatch):
+        monkeypatch.setattr(om_mod, "_fetch_l2_top", lambda *a, **k: _book())
+        om.exchange.market_open = MagicMock(return_value=_fill("100.0"))
+        before = int(time.time() * 1000)
+        assert om.execute_entry(_signal(), size_usd=100.0)
+        ec = om.positions["BTC"].entry_cost
+        from monitoring.fills import iso_to_ms
+        assert iso_to_ms(ec["entry_decision_time_utc"]) >= before - 1000
+        assert ec["entry_price_candle_close_utc"] is None
+
+    def test_spot_scan_sets_decision_clock_and_candle_close(self, monkeypatch):
+        import pandas as pd
+        from strategy import spot_strategy as ss
+        strat = object.__new__(ss.SpotStrategy)
+        strat._universe = MagicMock()
+        strat._universe.iter_assets = MagicMock(return_value=iter([("BTC", {})]))
+        strat._order_manager = None
+        strat._passes_funding = lambda ctx: True
+        strat._ctx_metrics = lambda ctx: (100.0, 1e9, -3.0)
+        strat._passes_volume = lambda a, c: True
+        n = ss.MIN_BARS_NEEDED
+        strat._fetch_5m_candles = lambda a: pd.DataFrame({"close": [1.0] * n})
+        open_ms = 1_700_000_000_000
+        details = {"conds": {k: True for k in ("below_ema60", "ema_fast_below_slow", "green",
+                                               "stoch_xover", "macd_turn", "vol_burst")},
+                   "close": 99.5, "ema_fast": 1, "ema_slow": 2, "stoch_k": 10,
+                   "stoch_d": 9, "macd_hist": 0.1, "drop_pct": -3, "vol_ratio": 3,
+                   "ts_ms": open_ms}
+        monkeypatch.setattr(ss, "evaluate_entry", lambda df: (True, details))
+        monkeypatch.setattr(ss, "CANDLE_FETCH_INTER_CALL_SLEEP_SEC", 0)
+        before = int(time.time() * 1000)
+        [sig] = strat.scan()
+        assert sig.price == 99.5 and sig.timestamp_ms == open_ms   # unchanged
+        assert sig.price_candle_close_ms == open_ms + 300_000      # 5m candle close
+        assert sig.decided_at_ms >= before
