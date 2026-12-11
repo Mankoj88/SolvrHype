@@ -2299,3 +2299,29 @@ CONTEXT (report only):
   2026 Q1 4.21%); SOL all 13.54% / 18.88% / 22.9% / -5.34% (2025 5.31%, 2026 Q1 -7.76%).
 - Primary window negative hours and their cost on K_p: HYPE 7.2% / -2.41, UBTC 15.2% / -1.91,
   UETH 15.2% / -2.25, USOL 35.9% / -11.16 USD.
+
+b1 note (2026-12-12): the comparison fix in a15_stage0.py was made before its first commit. Old:
+A = f.loc[present, "rate_str"]; Bb = fb.rate_str.reindex(g).dropna(); b1_ok = A.index.equals(Bb.index)
+and (A == Bb).all() — False only because the two indexes had different time resolutions (us vs ns).
+New: both series reindexed to the settlement grid; b1_ok = same presence and equal values. Sensitivity:
+in a temporary copy, ETH 2025-12-15 13:00 changed from 0.0000125 to 0.0000126 in the monthly
+pagination; the fixed check flagged exactly that hour and nothing else (stage-0 run on the copy: ETH
+b1 False, the other three True). The copy was deleted. The same test is now
+python -m backtest.a15_check --selftest-b1 (PASS); the independent b1 recheck finds 0 differing hours.
+
+---
+
+## Close-out — 2026-12-12
+
+- DIRECTIONAL RESEARCH IS CLOSED. Ten event studies, A12 (122 technical systems) and A14 (68,200
+  indicator combinations) found no edge. Live trading from 2026-05-06 to 2026-11-14 lost USD 48.31 of
+  USD 129.39 deposited (operator's figures).
+- FUNDING CARRY (A15) IS CLOSED AT STAGE 0. At K = USD 1,000 even the best-case bound (10.96% a year:
+  perfect-foresight exits from negative hours, zero fees and spreads, a basis allowance) did not cover
+  the VPS over the full window, and it earned about a third of HLP's return over the same months
+  (31.32% a year).
+- NO RESEARCH IS OPEN. The holdout (2026-04-01 onward) has never been used for a test and stays
+  sealed; the earlier partial exposure is recorded in the breach note (prereg, "Holdout log —
+  2026-12-11"). Any future hypothesis must come from outside evidence, not from further searching this
+  train data, and needs a new pre-registered amendment.
+- The live bot was stopped by the operator on 11 December 2026.
