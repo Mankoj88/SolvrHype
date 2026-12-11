@@ -254,15 +254,34 @@ class TestExitOrdering:
         om._on_position_close_full = MagicMock()
         return calls
 
-    def test_stop_sends_first_then_snapshots(self, om, monkeypatch):
+    @pytest.mark.parametrize("reason", ["sl", "be_stop", "structure_break"])
+    def test_stop_never_fetches_book(self, om, monkeypatch, reason):
         calls = self._record(om, monkeypatch)
         _open_pos(om)
-        assert om._close_full_position("BTC", "sl", 100.0, decision_time_ms=123)
-        assert calls == ["send", "book"]
+        assert om._close_full_position("BTC", reason, 100.0, decision_time_ms=123)
+        assert calls == ["send"], "a stop must make no book request at all"
         ex = om._on_position_close_full.call_args.kwargs["exit_cost"]
-        assert ex["exit_book_timing"] == "after_send"
+        assert ex["exit_book_timing"] is None and ex["exit_book_mid"] is None
         assert ex["exit_fill_px"] == pytest.approx(99.90)
         assert ex["exit_is_decision_bps"] == pytest.approx(10.0)   # sold 99.90 vs 100
+
+    def test_stop_retry_never_waits_for_book(self, om, monkeypatch):
+        """First close attempt not flat → retry. No book fetch anywhere, and the
+        fill VWAP spans both attempts."""
+        fetch = MagicMock(side_effect=AssertionError("book fetched on a stop"))
+        monkeypatch.setattr(om_mod, "_fetch_l2_top", fetch)
+        om.exchange.market_close = MagicMock(side_effect=[_fill("99.9", "0.4"),
+                                                          _fill("99.7", "0.6")])
+        om.info.user_state = MagicMock(side_effect=[
+            {"assetPositions": [{"position": {"coin": "BTC", "szi": "0.6"}}]},
+            {"assetPositions": []}])
+        om._on_position_close_full = MagicMock()
+        _open_pos(om)
+        assert om._close_full_position("BTC", "sl", 100.0) is True
+        assert om.exchange.market_close.call_count == 2
+        fetch.assert_not_called()
+        ex = om._on_position_close_full.call_args.kwargs["exit_cost"]
+        assert ex["exit_fill_px"] == pytest.approx((0.4 * 99.9 + 0.6 * 99.7) / 1.0)
 
     def test_max_hold_snapshots_before_send(self, om, monkeypatch):
         calls = self._record(om, monkeypatch)
@@ -272,14 +291,14 @@ class TestExitOrdering:
         ex = om._on_position_close_full.call_args.kwargs["exit_cost"]
         assert ex["exit_book_timing"] == "before_send"
 
-    def test_failed_book_on_stop_still_closes(self, om, monkeypatch):
+    def test_failed_book_on_max_hold_still_closes(self, om, monkeypatch):
         def boom(*a, **k):
             raise TimeoutError("slow")
         monkeypatch.setattr(om_mod, "_fetch_l2_top", boom)
         om.exchange.market_close = MagicMock(return_value=_fill("99.9"))
         om._on_position_close_full = MagicMock()
         _open_pos(om)
-        assert om._close_full_position("BTC", "sl", 100.0) is True
+        assert om._close_full_position("BTC", "max_hold_ceiling", 100.0) is True
         ex = om._on_position_close_full.call_args.kwargs["exit_cost"]
         assert ex["exit_book_mid"] is None and ex["exit_fill_px"] == pytest.approx(99.9)
 

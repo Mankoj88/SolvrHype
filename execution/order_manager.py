@@ -43,7 +43,9 @@ from monitoring import costs as _costs
 # entry, exit, sizing or order decision. Hard total cap so a slow or failed
 # fetch can never delay an order by more than this.
 BOOK_SNAPSHOT_TIMEOUT_SEC = 0.25
-# Close reasons that are stops: send the order FIRST, snapshot right after.
+# Close reasons that are stops: NO book snapshot at all, so neither the stop,
+# its retries, nor the rest of the management loop ever waits on it. Their
+# cost is measured against the decision price (all_mids) only.
 STOP_CLOSE_REASONS = frozenset({"sl", "be_stop", "structure_break"})
 _book_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2,
                                                    thread_name_prefix="book")
@@ -1084,7 +1086,7 @@ class OrderManager:
             return bool(result) and result.get("status") == "ok"
         return flat
 
-    def _attempt_close_until_flat(self, asset: str, on_first_send=None,
+    def _attempt_close_until_flat(self, asset: str,
                                   fills_out: Optional[list] = None) -> bool:
         """Market-close `asset`, retrying up to CLOSE_MAX_ATTEMPTS until the
         exchange confirms it flat. Returns True iff confirmed closed. Does NOT
@@ -1099,15 +1101,9 @@ class OrderManager:
                     f"market_close {asset} attempt {attempt}/{self.CLOSE_MAX_ATTEMPTS} "
                     f"raised: {e}"
                 )
-            # Cost logging only (never affects the close): collect fills, and
-            # for stops take the book snapshot right AFTER the first send.
+            # Cost logging only (never affects the close): collect fills.
             if fills_out is not None:
                 fills_out.extend(_costs.filled_from_response(result))
-            if attempt == 1 and on_first_send is not None:
-                try:
-                    on_first_send()
-                except Exception as e:
-                    logger.warning(f"post-send cost hook failed for {asset}: {e}")
             if self._close_confirmed(asset, result):
                 if attempt > 1:
                     logger.info(f"{asset} close confirmed on attempt {attempt}")
@@ -1177,24 +1173,18 @@ class OrderManager:
             self._on_position_close_full(asset, current_price, reason, exit_cost=ex_cost)
             return True
 
-        # Cost logging: non-stops snapshot the book just before the send; stops
-        # send first and snapshot right after, so a stop never waits.
-        is_stop = reason in STOP_CLOSE_REASONS
-        holder = {"book": None}
-        if not is_stop:
-            holder["book"] = self._snapshot_book(asset, _costs.BOOK_BEFORE_SEND)
-
-        def _after_first_send():
-            if is_stop:
-                holder["book"] = self._snapshot_book(asset, _costs.BOOK_AFTER_SEND)
+        # Cost logging: non-stops snapshot the book just before the send
+        # (≤250 ms); stops take no snapshot at all — a stop never waits.
+        book = None
+        if reason not in STOP_CLOSE_REASONS:
+            book = self._snapshot_book(asset, _costs.BOOK_BEFORE_SEND)
 
         fills: list = []
         send_ms = int(time.time() * 1000)
-        if self._attempt_close_until_flat(asset, on_first_send=_after_first_send,
-                                          fills_out=fills):
+        if self._attempt_close_until_flat(asset, fills_out=fills):
             logger.info(f"✅ CLOSED {asset}: {reason}")
             ex_cost = self._safe_cost(_costs.exit_cost, is_long, current_price,
-                                      decision_time_ms, send_ms, holder["book"],
+                                      decision_time_ms, send_ms, book,
                                       _costs.vwap(fills))
             self._on_position_close_full(asset, current_price, reason, exit_cost=ex_cost)
             return True

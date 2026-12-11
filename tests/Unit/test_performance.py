@@ -137,14 +137,14 @@ class TestBuildReport:
         assert r["period_start"] == "2026-06-10" and not r["period_confirmed"]
         assert "UNCONFIRMED" in P.format_report(r)
 
-    def test_shortfall_summary_separates_stop_after_send(self):
+    def test_shortfall_summary_shows_stops_without_book(self):
         rows, fills, funding = self._data()
         rows[0].update(entry_is_decision_bps=4.0, exit_is_decision_bps=12.0,
-                       exit_book_timing="after_send", exit_is_book_bps=1.0,
-                       exit_half_spread_bps=0.5)
+                       exit_reason="sl")          # stop: no book columns
         r = P.build_report(rows, fills, funding, 100.0, date(2026, 6, 1), date(2026, 6, 14))
         s = r["shortfall"]["exit"]
-        assert s["n_stop_after_send"] == 1 and s["n_execution"] == 0
+        assert s["n_stop"] == 1 and s["stop_total_bps"] == pytest.approx(12.0)
+        assert s["n_execution"] == 0
         assert r["shortfall"]["entry"]["total_vs_decision_bps"] == pytest.approx(4.0)
 
 

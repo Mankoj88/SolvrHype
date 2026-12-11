@@ -16,17 +16,15 @@ Two references per fill:
                       Shortfall vs this = EXECUTION cost; it splits into
                       half-spread (crossing) + slippage (the remainder).
 
-Book timing: "before_send" snapshots are taken just before the order. For
-stop-loss closes the order goes out FIRST and the snapshot is taken right
-after ("after_send"), so a stop never waits; that book may already reflect our
-own fill, so the report keeps after_send rows out of the execution-cost and
-half-spread averages and shows them separately.
+Book timing: "before_send" snapshots are taken just before the order.
+Stop-loss closes take NO snapshot (a stop must never wait), so their book,
+execution-cost and half-spread columns stay empty; their total cost vs the
+decision price is still recorded.
 """
 from datetime import datetime, timezone
 from typing import Optional
 
 BOOK_BEFORE_SEND = "before_send"
-BOOK_AFTER_SEND = "after_send"
 
 # Whitelist of the v4 cost columns (also used to build the INSERT safely).
 ENTRY_COST_COLUMNS = (

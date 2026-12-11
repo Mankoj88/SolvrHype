@@ -31,7 +31,7 @@ from typing import Optional
 from loguru import logger
 
 from monitoring import fills as _fills
-from monitoring.costs import BOOK_BEFORE_SEND, BOOK_AFTER_SEND, row_net_pnl
+from monitoring.costs import BOOK_BEFORE_SEND, row_net_pnl
 
 PERIODS_PER_YEAR = 365
 PSR_WEAK = 0.80
@@ -158,7 +158,8 @@ def _mean(xs):
 def shortfall_summary(db_pos: list) -> dict:
     """Averages from the v4 cost columns. Entry legs once per position, exit
     legs once per close row. Execution cost / half-spread / slippage use only
-    before_send books; after_send (stop) books are reported separately."""
+    rows with a before_send book; stops have none (no snapshot by design) and
+    their total cost vs decision is also shown on its own."""
     out = {}
     for leg in ("entry", "exit"):
         recs = []
@@ -172,13 +173,14 @@ def shortfall_summary(db_pos: list) -> dict:
         slip, _ = _mean([(r[f"{leg}_is_book_bps"] - r[f"{leg}_half_spread_bps"])
                          for r in pre if r.get(f"{leg}_is_book_bps") is not None
                          and r.get(f"{leg}_half_spread_bps") is not None])
-        post = [r for r in recs if r.get(f"{leg}_book_timing") == BOOK_AFTER_SEND]
-        post_tot, n_post = _mean([r.get(f"{leg}_is_decision_bps") for r in post])
+        stops = [r for r in recs if leg == "exit" and
+                 r.get("exit_reason") in ("sl", "be_stop", "structure_break")]
+        post_tot, n_post = _mean([r.get(f"{leg}_is_decision_bps") for r in stops])
         fetch, n_fetch = _mean([r.get(f"{leg}_book_fetch_ms") for r in recs])
         out[leg] = {"total_vs_decision_bps": tot, "n_total": n_tot,
                     "execution_vs_book_bps": exe, "n_execution": n_exe,
                     "half_spread_bps": hs, "slippage_bps": slip,
-                    "stop_after_send_total_bps": post_tot, "n_stop_after_send": n_post,
+                    "stop_total_bps": post_tot, "n_stop": n_post,
                     "book_fetch_ms_avg": fetch, "n_book": n_fetch}
     return out
 
@@ -337,9 +339,9 @@ def format_report(r: dict) -> str:
                  f"execution vs book mid {_f(s['execution_vs_book_bps'], '{:+.1f}')} "
                  f"= half-spread {_f(s['half_spread_bps'], '{:.1f}')} + slippage "
                  f"{_f(s['slippage_bps'], '{:+.1f}')} (n={s['n_execution']})")
-        if s["n_stop_after_send"]:
-            L.append(f"  stops (book after send, excluded above): total vs decision "
-                     f"{_f(s['stop_after_send_total_bps'], '{:+.1f}')} (n={s['n_stop_after_send']})")
+        if s["n_stop"]:
+            L.append(f"  of which stops (no book snapshot by design): total vs decision "
+                     f"{_f(s['stop_total_bps'], '{:+.1f}')} (n={s['n_stop']})")
     L.append("")
     if r["positions_dry_run_excluded"] or r["positions_unverified_excluded"]:
         L.append(f"Excluded: {r['positions_dry_run_excluded']} dry-run, "
