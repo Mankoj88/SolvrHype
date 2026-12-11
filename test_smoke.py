@@ -20,7 +20,6 @@ modules_to_test = [
     ("ta.trend", "MACD"),
     ("web3", "Web3"),
     ("eth_account", "Account"),
-    ("anthropic", None),
     ("loguru", None),
     ("dotenv", "load_dotenv"),
     ("requests", None),

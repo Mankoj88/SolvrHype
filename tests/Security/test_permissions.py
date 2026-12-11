@@ -79,5 +79,5 @@ class TestNetworkEgressAllowList:
     def test_only_expected_hosts_in_egress(self):
         """Manual: ss -tnp | grep python | awk '{print $5}' | cut -d: -f1
         should yield only api.hyperliquid*, arb1.arbitrum.io, api.telegram.org,
-        api.anthropic.com, api.exchangerate*."""
+        api.exchangerate*."""
         pytest.skip("Manual operational check (ss/netstat snapshot)")

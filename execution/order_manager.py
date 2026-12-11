@@ -13,7 +13,9 @@ Dual-strategy support (spot + derivative):
 """
 import time
 import json
+import concurrent.futures
 import pandas as pd
+import requests
 from dataclasses import dataclass, asdict, fields
 from typing import Optional
 from loguru import logger
@@ -33,6 +35,30 @@ from config import (
     TAKER_FEE_RATE,
 )
 from strategy.base_strategy import TradeSignal
+from monitoring import costs as _costs
+
+
+# --- Decision-price / book logging (observability ONLY) -----------------------
+# The l2Book snapshot only splits spread from slippage; it is never read by an
+# entry, exit, sizing or order decision. Hard total cap so a slow or failed
+# fetch can never delay an order by more than this.
+BOOK_SNAPSHOT_TIMEOUT_SEC = 0.25
+# Close reasons that are stops: send the order FIRST, snapshot right after.
+STOP_CLOSE_REASONS = frozenset({"sl", "be_stop", "structure_break"})
+_book_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2,
+                                                   thread_name_prefix="book")
+
+
+def _fetch_l2_top(base_url: str, coin: str, timeout: float) -> dict:
+    """One l2Book POST → {bid, ask, mid, time_ms}. Raises on any problem."""
+    r = requests.post(f"{base_url}/info", json={"type": "l2Book", "coin": coin},
+                      timeout=(timeout, timeout))
+    r.raise_for_status()
+    data = r.json()
+    bids, asks = data["levels"][0], data["levels"][1]
+    bid, ask = float(bids[0]["px"]), float(asks[0]["px"])
+    return {"bid": bid, "ask": ask, "mid": (bid + ask) / 2,
+            "time_ms": int(data.get("time") or time.time() * 1000)}
 
 
 def _normalize_tp_levels(levels) -> list[tuple]:
@@ -73,6 +99,7 @@ class Position:
     max_favorable_pct: float = 0.0                # MFE: best direction-% seen while open
     max_adverse_pct: float = 0.0                  # MAE: worst direction-% seen while open
     fees_partial_usd: float = 0.0                 # accumulated partial-close fee estimates
+    entry_cost: Optional[dict] = None             # v4 entry decision/book/fill columns (logging only)
 
     def __post_init__(self):
         if self.remaining_size_coin == 0.0 and self.entry_size_coin > 0:
@@ -514,6 +541,41 @@ class OrderManager:
 
     # ------------------------------------------------------------------ entry
 
+    def _snapshot_book(self, asset: str, timing: str) -> Optional[dict]:
+        """Top of book for cost logging. Never raises; returns None on any
+        failure (warning logged) and never waits longer than
+        BOOK_SNAPSHOT_TIMEOUT_SEC. Logs how long each fetch took."""
+        t0 = time.perf_counter()
+        try:
+            info = getattr(self, "info", None)
+            base_url = getattr(info, "base_url", None)
+            if not isinstance(base_url, str) or not base_url.startswith("http"):
+                return None  # no live info client (unit-test harness)
+            n2c = getattr(info, "name_to_coin", None)
+            coin = n2c.get(asset, asset) if isinstance(n2c, dict) else asset
+            fut = _book_pool.submit(_fetch_l2_top, base_url, coin, BOOK_SNAPSHOT_TIMEOUT_SEC)
+            book = fut.result(timeout=BOOK_SNAPSHOT_TIMEOUT_SEC)
+            fetch_ms = (time.perf_counter() - t0) * 1000
+            book.update(fetch_ms=round(fetch_ms, 1), timing=timing)
+            logger.info(f"BOOK {asset} {timing}: bid={book['bid']} ask={book['ask']} "
+                        f"fetch_ms={fetch_ms:.0f}")
+            return book
+        except Exception as e:
+            fetch_ms = (time.perf_counter() - t0) * 1000
+            logger.warning(f"BOOK {asset} {timing}: snapshot failed after "
+                           f"{fetch_ms:.0f}ms ({type(e).__name__}: {e}) — "
+                           f"book cost columns left empty")
+            return None
+
+    @staticmethod
+    def _safe_cost(builder, *args) -> dict:
+        """Build a cost dict; any error → {} (logging must never block trading)."""
+        try:
+            return builder(*args)
+        except Exception as e:
+            logger.warning(f"Cost logging build failed: {e}")
+            return {}
+
     def execute_entry(self, signal: TradeSignal, size_usd: float) -> bool:
         """Execute market open + place stop loss order."""
         if size_usd < MIN_POSITION_SIZE_USD:
@@ -564,11 +626,16 @@ class OrderManager:
                 sl_mode=signal.sl_mode,
                 risk_usd=size_usd,
                 indicators_snapshot=signal.indicators_snapshot,
+                entry_cost=self._safe_cost(
+                    _costs.entry_cost, signal.is_long, signal.price,
+                    signal.timestamp_ms, int(time.time() * 1000), None, None),
             )
             self._save_state()
             return True
 
         try:
+            book = self._snapshot_book(signal.asset, _costs.BOOK_BEFORE_SEND)
+            send_ms = int(time.time() * 1000)
             result = self.exchange.market_open(
                 signal.asset, signal.is_long, size_coin, None, SLIPPAGE_TOLERANCE
             )
@@ -625,6 +692,9 @@ class OrderManager:
                 sl_mode=signal.sl_mode,
                 risk_usd=size_usd,
                 indicators_snapshot=signal.indicators_snapshot,
+                entry_cost=self._safe_cost(
+                    _costs.entry_cost, signal.is_long, signal.price,
+                    signal.timestamp_ms, send_ms, book, actual_price),
             )
 
             sl_oid = self._place_stop_loss(signal.asset, actual_size, sl_price, signal.is_long)
@@ -771,8 +841,12 @@ class OrderManager:
 
     # ------------------------------------------------------------------ manage
 
-    def manage_open_positions(self, current_prices: dict[str, float]):
-        """Check each position untuk TP/SL/max-hold/structure-break."""
+    def manage_open_positions(self, current_prices: dict[str, float],
+                              prices_time_ms: Optional[int] = None):
+        """Check each position untuk TP/SL/max-hold/structure-break.
+
+        `prices_time_ms`: when current_prices was fetched (all_mids) — logged as
+        the exit decision timestamp only; no decision reads it."""
         positions_to_remove = []
 
         for asset, pos in list(self.positions.items()):
@@ -797,7 +871,8 @@ class OrderManager:
                     logger.info(f"⏰ MAX_HOLD {asset}: {time_held_hours:.1f}h close ({reason})")
                     # Remove from state ONLY on a confirmed close. If unconfirmed,
                     # keep it so the next cycle retries (Bug C: no phantom close).
-                    if self._close_full_position(asset, reason, current_price):
+                    if self._close_full_position(asset, reason, current_price,
+                                                 decision_time_ms=prices_time_ms):
                         positions_to_remove.append(asset)
                     continue
 
@@ -813,7 +888,8 @@ class OrderManager:
                     reason = "structure_break"
                 # Remove from state ONLY on a confirmed close. If unconfirmed,
                 # keep it so the next cycle retries (Bug C: no phantom close).
-                if self._close_full_position(asset, reason, current_price):
+                if self._close_full_position(asset, reason, current_price,
+                                                 decision_time_ms=prices_time_ms):
                     positions_to_remove.append(asset)
                 continue
 
@@ -827,7 +903,8 @@ class OrderManager:
 
                 if pct_change >= tp_pct:
                     is_last_tp = (i == len(pos.tp_levels_remaining) - 1)
-                    ok = self._execute_partial_tp(asset, sell_pct, tp_pct, current_price, is_last_tp)
+                    ok = self._execute_partial_tp(asset, sell_pct, tp_pct, current_price, is_last_tp,
+                                                  decision_time_ms=prices_time_ms)
                     if not ok:
                         # Nothing was sold (None/failed/errored market_close).
                         # Leave tp_levels_remaining AND the SL UNCHANGED so this
@@ -860,7 +937,8 @@ class OrderManager:
             self._save_state()
 
     def _execute_partial_tp(self, asset: str, sell_pct: float, tp_label: float,
-                             current_price: float, is_last_tp: bool = False) -> bool:
+                             current_price: float, is_last_tp: bool = False,
+                             decision_time_ms: Optional[int] = None) -> bool:
         """Execute one partial take-profit. `sell_pct` is a fraction of the CURRENT
         remaining_size_coin (not the original size).
 
@@ -898,13 +976,19 @@ class OrderManager:
                 f"{asset} @ +{tp_label}%"
             )
             pos.tp_hit_count = next_count
+            ex_cost = self._safe_cost(_costs.exit_cost, pos.is_long, current_price,
+                                      decision_time_ms, int(time.time() * 1000), None, None)
             if is_last_tp:
-                self._on_position_close_full(asset, current_price, tp_label_str)
+                self._on_position_close_full(asset, current_price, tp_label_str,
+                                             exit_cost=ex_cost)
             else:
-                self._on_position_close_partial(asset, current_price, tp_label_str, size_to_sell)
+                self._on_position_close_partial(asset, current_price, tp_label_str,
+                                                size_to_sell, exit_cost=ex_cost)
             pos.remaining_size_coin -= size_to_sell
             return True
 
+        book = self._snapshot_book(asset, _costs.BOOK_BEFORE_SEND)
+        send_ms = int(time.time() * 1000)
         try:
             result = self.exchange.market_close(asset, sz=size_to_sell)
         except Exception as e:
@@ -923,10 +1007,15 @@ class OrderManager:
             return False
 
         pos.tp_hit_count = next_count
+        ex_cost = self._safe_cost(
+            _costs.exit_cost, pos.is_long, current_price, decision_time_ms, send_ms,
+            book, _costs.vwap(_costs.filled_from_response(result)))
         if is_last_tp:
-            self._on_position_close_full(asset, current_price, tp_label_str)
+            self._on_position_close_full(asset, current_price, tp_label_str,
+                                         exit_cost=ex_cost)
         else:
-            self._on_position_close_partial(asset, current_price, tp_label_str, size_to_sell)
+            self._on_position_close_partial(asset, current_price, tp_label_str,
+                                            size_to_sell, exit_cost=ex_cost)
 
         pos.remaining_size_coin -= size_to_sell
         logger.info(
@@ -995,7 +1084,8 @@ class OrderManager:
             return bool(result) and result.get("status") == "ok"
         return flat
 
-    def _attempt_close_until_flat(self, asset: str) -> bool:
+    def _attempt_close_until_flat(self, asset: str, on_first_send=None,
+                                  fills_out: Optional[list] = None) -> bool:
         """Market-close `asset`, retrying up to CLOSE_MAX_ATTEMPTS until the
         exchange confirms it flat. Returns True iff confirmed closed. Does NOT
         mutate self.positions or write the trade log — the caller decides what to
@@ -1009,6 +1099,15 @@ class OrderManager:
                     f"market_close {asset} attempt {attempt}/{self.CLOSE_MAX_ATTEMPTS} "
                     f"raised: {e}"
                 )
+            # Cost logging only (never affects the close): collect fills, and
+            # for stops take the book snapshot right AFTER the first send.
+            if fills_out is not None:
+                fills_out.extend(_costs.filled_from_response(result))
+            if attempt == 1 and on_first_send is not None:
+                try:
+                    on_first_send()
+                except Exception as e:
+                    logger.warning(f"post-send cost hook failed for {asset}: {e}")
             if self._close_confirmed(asset, result):
                 if attempt > 1:
                     logger.info(f"{asset} close confirmed on attempt {attempt}")
@@ -1059,7 +1158,8 @@ class OrderManager:
                 f"Failed to send SL-placement-failed alert for {asset}: {alert_err}"
             )
 
-    def _close_full_position(self, asset: str, reason: str, current_price: float) -> bool:
+    def _close_full_position(self, asset: str, reason: str, current_price: float,
+                             decision_time_ms: Optional[int] = None) -> bool:
         """Close the full remaining position. Returns True ONLY when the close is
         confirmed flat on the exchange — and ONLY then records it to the DB.
 
@@ -1068,14 +1168,35 @@ class OrderManager:
         so the soft-SL/management loop retries it next cycle. This is the Bug C
         fix: previously the result was ignored and the trade was recorded closed +
         popped unconditionally, orphaning still-open positions (the LIT phantom)."""
+        pos = self.positions.get(asset)
+        is_long = pos.is_long if pos is not None else True
         if DRY_RUN:
             logger.info(f"[DRY_RUN] Close {asset}: {reason}")
-            self._on_position_close_full(asset, current_price, reason)
+            ex_cost = self._safe_cost(_costs.exit_cost, is_long, current_price,
+                                      decision_time_ms, int(time.time() * 1000), None, None)
+            self._on_position_close_full(asset, current_price, reason, exit_cost=ex_cost)
             return True
 
-        if self._attempt_close_until_flat(asset):
+        # Cost logging: non-stops snapshot the book just before the send; stops
+        # send first and snapshot right after, so a stop never waits.
+        is_stop = reason in STOP_CLOSE_REASONS
+        holder = {"book": None}
+        if not is_stop:
+            holder["book"] = self._snapshot_book(asset, _costs.BOOK_BEFORE_SEND)
+
+        def _after_first_send():
+            if is_stop:
+                holder["book"] = self._snapshot_book(asset, _costs.BOOK_AFTER_SEND)
+
+        fills: list = []
+        send_ms = int(time.time() * 1000)
+        if self._attempt_close_until_flat(asset, on_first_send=_after_first_send,
+                                          fills_out=fills):
             logger.info(f"✅ CLOSED {asset}: {reason}")
-            self._on_position_close_full(asset, current_price, reason)
+            ex_cost = self._safe_cost(_costs.exit_cost, is_long, current_price,
+                                      decision_time_ms, send_ms, holder["book"],
+                                      _costs.vwap(fills))
+            self._on_position_close_full(asset, current_price, reason, exit_cost=ex_cost)
             return True
 
         self._alert_close_failed(asset, reason, retained=True)
@@ -1104,8 +1225,14 @@ class OrderManager:
             logger.warning(f"Realized-fee lookup failed for {asset}: {e}")
             return None
 
+    def _cost_columns(self, pos: Position, exit_cost: Optional[dict]) -> dict:
+        cost = dict(pos.entry_cost or {})
+        cost.update(exit_cost or {})
+        return cost
+
     def _on_position_close_partial(self, asset: str, exit_price: float,
-                                    exit_reason: str, size_sold: float):
+                                    exit_reason: str, size_sold: float,
+                                    exit_cost: Optional[dict] = None):
         from monitoring.trade_logger import log_trade
         from monitoring.tax_logger import log_taxable_event
 
@@ -1154,13 +1281,16 @@ class OrderManager:
             indicators_snapshot=pos.indicators_snapshot,
             mfe_pct=pos.max_favorable_pct,
             mae_pct=pos.max_adverse_pct,
+            run_mode="dry_run" if DRY_RUN else "live",
+            cost=self._cost_columns(pos, exit_cost),
         )
         log_taxable_event(
             "trade_partial_close", asset, size_usd,
             pnl_usd=pnl_usd, notes=f"reason={exit_reason} sold={size_sold}",
         )
 
-    def _on_position_close_full(self, asset: str, exit_price: float, exit_reason: str):
+    def _on_position_close_full(self, asset: str, exit_price: float, exit_reason: str,
+                                exit_cost: Optional[dict] = None):
         from monitoring.trade_logger import log_trade
         from monitoring.tax_logger import log_taxable_event
         from monitoring.health import HealthMonitor
@@ -1217,6 +1347,8 @@ class OrderManager:
             indicators_snapshot=pos.indicators_snapshot,
             mfe_pct=pos.max_favorable_pct,
             mae_pct=pos.max_adverse_pct,
+            run_mode="dry_run" if DRY_RUN else "live",
+            cost=self._cost_columns(pos, exit_cost),
         )
         log_taxable_event(
             "trade_close", asset, size_usd,

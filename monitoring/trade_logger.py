@@ -7,6 +7,13 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 from loguru import logger
 from config import DB_PATH
+from monitoring.costs import COST_COLUMNS, row_net_pnl
+
+SCHEMA_VERSION = 4
+
+_V4_TYPES = {"run_mode": "TEXT"}
+_V4_TYPES.update({c: ("TEXT" if c.endswith(("_time_utc", "_timing")) else "REAL")
+                  for c in COST_COLUMNS})
 
 
 SCHEMA = """
@@ -117,6 +124,16 @@ def init_db():
                     pass  # column already exists
             conn.execute("PRAGMA user_version = 3")
 
+        if version < 4:
+            # v4: run_mode + decision-price / book / fill cost columns.
+            # All nullable: old rows stay valid with NULLs (logging only).
+            for col in ("run_mode",) + COST_COLUMNS:
+                try:
+                    conn.execute(f"ALTER TABLE trades ADD COLUMN {col} {_V4_TYPES[col]}")
+                except sqlite3.OperationalError:
+                    pass  # column already exists
+            conn.execute("PRAGMA user_version = 4")
+
         # Add future migrations here as version < N blocks
         final_version = conn.execute("PRAGMA user_version").fetchone()[0]
 
@@ -147,7 +164,10 @@ def log_trade(asset, side, size_coin, size_usd, entry_price=None, exit_price=Non
               entry_time_ms=None, exit_time_ms=None, pnl_usd=None, pnl_pct=None,
               fees_usd=0, exit_reason=None, indicators_snapshot=None, notes=None,
               strategy_type="spot", leverage=1, entry_swing_price=None,
-              mfe_pct=None, mae_pct=None):
+              mfe_pct=None, mae_pct=None, run_mode=None, cost=None):
+    """`run_mode`: 'live' | 'dry_run'. `cost`: dict of v4 cost columns
+    (see monitoring.costs.COST_COLUMNS); unknown keys are dropped, never
+    interpolated into SQL."""
     entry_time = (datetime.fromtimestamp(entry_time_ms/1000, tz=timezone.utc).isoformat()
                   if entry_time_ms else None)
     exit_time = (datetime.fromtimestamp(exit_time_ms/1000, tz=timezone.utc).isoformat()
@@ -155,21 +175,28 @@ def log_trade(asset, side, size_coin, size_usd, entry_price=None, exit_price=Non
     duration = (int((exit_time_ms - entry_time_ms) / 1000)
                 if (exit_time_ms and entry_time_ms) else None)
 
+    cols = ["asset", "side", "entry_price", "exit_price", "size_coin", "size_usd",
+            "entry_time_utc", "exit_time_utc", "hold_duration_seconds",
+            "pnl_usd", "pnl_pct", "fees_usd", "exit_reason",
+            "indicators_snapshot", "notes",
+            "strategy_type", "leverage", "entry_swing_price",
+            "mfe_pct", "mae_pct", "run_mode"]
+    vals = [asset, side, entry_price, exit_price, size_coin, size_usd,
+            entry_time, exit_time, duration, pnl_usd, pnl_pct, fees_usd, exit_reason,
+            json.dumps(indicators_snapshot) if indicators_snapshot else None, notes,
+            strategy_type, leverage, entry_swing_price,
+            mfe_pct, mae_pct, run_mode]
+    for col in COST_COLUMNS:          # fixed whitelist order
+        if cost and col in cost:
+            cols.append(col)
+            vals.append(cost[col])
+
     with _conn() as conn:
-        conn.execute("""
-            INSERT INTO trades (
-                asset, side, entry_price, exit_price, size_coin, size_usd,
-                entry_time_utc, exit_time_utc, hold_duration_seconds,
-                pnl_usd, pnl_pct, fees_usd, exit_reason,
-                indicators_snapshot, notes,
-                strategy_type, leverage, entry_swing_price,
-                mfe_pct, mae_pct
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (asset, side, entry_price, exit_price, size_coin, size_usd,
-              entry_time, exit_time, duration, pnl_usd, pnl_pct, fees_usd, exit_reason,
-              json.dumps(indicators_snapshot) if indicators_snapshot else None, notes,
-              strategy_type, leverage, entry_swing_price,
-              mfe_pct, mae_pct))
+        conn.execute(
+            f"INSERT INTO trades ({', '.join(cols)}) "
+            f"VALUES ({', '.join('?' * len(cols))})",
+            vals,
+        )
 
 
 def log_daily_snapshot(capital_usd, open_positions_count, open_positions_value_usd,
@@ -238,37 +265,31 @@ def get_daily_stats(date_str: str = None) -> dict:
             SELECT * FROM trades WHERE DATE(exit_time_utc) = ? AND exit_time_utc IS NOT NULL
         """, (date_str,)).fetchall()
         
-        if not rows:
-            return {
-                "date": date_str, "total_trades": 0, "wins": 0, "losses": 0,
-                "win_rate": 0.0, "pnl_usd": 0.0, "pnl_pct": 0.0,
-                "top_trade": None, "worst_trade": None,
-            }
-        
-        wins = [r for r in rows if (r["pnl_usd"] or 0) > 0]
-        losses = [r for r in rows if (r["pnl_usd"] or 0) <= 0]
-        total_pnl = sum(r["pnl_usd"] or 0 for r in rows)
-        total_size = sum(r["size_usd"] or 0 for r in rows)
-        
-        sorted_by_pnl = sorted(rows, key=lambda r: r["pnl_pct"] or 0, reverse=True)
-        
-        return {
-            "date": date_str,
-            "total_trades": len(rows),
-            "wins": len(wins),
-            "losses": len(losses),
-            "win_rate": len(wins) / len(rows) if rows else 0,
-            "pnl_usd": total_pnl,
-            "pnl_pct": (total_pnl / total_size * 100) if total_size else 0,
-            "top_trade": {
-                "asset": sorted_by_pnl[0]["asset"],
-                "pnl_pct": sorted_by_pnl[0]["pnl_pct"] or 0,
-            } if sorted_by_pnl else None,
-            "worst_trade": {
-                "asset": sorted_by_pnl[-1]["asset"],
-                "pnl_pct": sorted_by_pnl[-1]["pnl_pct"] or 0,
-            } if len(sorted_by_pnl) > 1 else None,
-        }
+    rows = [dict(r) for r in rows]
+    # Per POSITION (asset, entry_time_utc), never per row: a position with
+    # partial take-profits has several rows, and counting rows inflated the
+    # old win rate.
+    positions: dict = {}
+    for r in rows:
+        key = (r["asset"], r["entry_time_utc"])
+        net, source = row_net_pnl(r)
+        p = positions.setdefault(key, {"asset": r["asset"],
+                                       "entry_time_utc": r["entry_time_utc"],
+                                       "net_pnl_usd": 0.0, "logged_rows": 0})
+        p["net_pnl_usd"] += net
+        p["logged_rows"] += source == "logged"
+    plist = sorted(positions.values(), key=lambda p: p["net_pnl_usd"], reverse=True)
+
+    return {
+        "date": date_str,
+        # Row count / logged gross P&L kept for log_daily_snapshot (unchanged).
+        "total_trades": len(rows),
+        "pnl_usd": sum(r["pnl_usd"] or 0 for r in rows),
+        "positions_count": len(plist),
+        "net_pnl_usd": sum(p["net_pnl_usd"] for p in plist),
+        "positions_on_logged_pnl": sum(1 for p in plist if p["logged_rows"]),
+        "positions": plist,
+    }
 
 
 def get_total_pnl_since(start_date_iso: str) -> float:

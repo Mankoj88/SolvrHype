@@ -31,3 +31,6 @@ mutmut>=2.4.0
 # Test data
 faker>=22.0.0
 factory-boy>=3.3.0
+# Dev-only: reference implementation for the PSR / MinTRL cross-check in
+# tests/Unit/test_performance.py (never imported by the bot at runtime).
+quant-trading-math @ git+https://github.com/51bodila/quant-trading-math@19e52378e8ac499bd833d51c35bb6efbadf4315c

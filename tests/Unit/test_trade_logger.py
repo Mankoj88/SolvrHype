@@ -117,10 +117,10 @@ class TestEmptyDayStats:
         tl, _ = tl_env
         stats = tl.get_daily_stats("2099-01-01")
         assert stats["total_trades"] == 0
-        assert stats["wins"] == 0
-        assert stats["losses"] == 0
+        assert stats["positions_count"] == 0
+        assert stats["net_pnl_usd"] == 0.0
         assert stats["pnl_usd"] == 0.0
-        assert stats["top_trade"] is None
+        assert stats["positions"] == []
 
 
 # -----------------------------------------------------------------------------
@@ -145,9 +145,24 @@ class TestAggregation:
 
         stats = tl.get_daily_stats(today.strftime("%Y-%m-%d"))
         assert stats["total_trades"] == 10
-        assert stats["wins"] == 5
-        assert stats["losses"] == 5
+        assert stats["positions_count"] == 10
         assert stats["pnl_usd"] == pytest.approx(5 * 1.0 + 5 * -0.5)
+        assert stats["net_pnl_usd"] == pytest.approx(5 * 1.0 + 5 * -0.5)
+
+    def test_partial_rows_count_as_one_position(self, tl_env):
+        """Per POSITION, never per row: tp1 partial + final close = 1 position."""
+        tl, _ = tl_env
+        now = datetime.now(timezone.utc)
+        exit_ms = int(now.timestamp() * 1000)
+        for side, pnl in (("long_partial_close", 2.0), ("long_close", -3.0)):
+            tl.log_trade(asset="BTC", side=side, size_coin=0.5, size_usd=50.0,
+                         entry_price=100.0, exit_price=104.0,
+                         entry_time_ms=exit_ms - 600_000, exit_time_ms=exit_ms,
+                         pnl_usd=pnl, fees_usd=0.1, exit_reason="tp1")
+        stats = tl.get_daily_stats(now.strftime("%Y-%m-%d"))
+        assert stats["positions_count"] == 1
+        assert stats["net_pnl_usd"] == pytest.approx(2.0 - 3.0 - 0.2)
+        assert stats["positions_on_logged_pnl"] == 1
 
 
 # -----------------------------------------------------------------------------

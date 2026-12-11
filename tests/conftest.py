@@ -27,7 +27,6 @@ def isolate_env(monkeypatch, tmp_path):
     # Fake credentials (will fail real auth — by design)
     monkeypatch.setenv("HL_PRIVATE_KEY", "0x" + "ab" * 32)
     monkeypatch.setenv("HL_ADDRESS", "0x" + "cd" * 20)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-fake-key-do-not-use")
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "0000000000:FAKE")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "0")
     monkeypatch.setenv("ARBITRUM_RPC_URL", "http://localhost:1/fake")
@@ -222,21 +221,6 @@ def mock_telegram(monkeypatch):
     return fake
 
 
-@pytest.fixture
-def mock_anthropic(monkeypatch):
-    """Mock Anthropic client returning a deterministic review JSON."""
-    def fake_create(**kwargs):
-        return MagicMock(
-            content=[MagicMock(text='{"verdict": "no_change", "reason": "test"}')],
-            stop_reason="end_turn",
-            usage=MagicMock(input_tokens=100, output_tokens=50),
-        )
-
-    client = MagicMock()
-    client.messages.create = MagicMock(side_effect=fake_create)
-    return client
-
-
 # ============================================================================
 # Database fixtures
 # ============================================================================
@@ -250,48 +234,13 @@ def isolated_db(tmp_path):
 
 
 @pytest.fixture
-def seeded_db(tmp_path):
-    """SQLite DB with the Solvira schema pre-applied. Empty rows."""
+def seeded_db(tmp_path, monkeypatch):
+    """SQLite DB with the real Solvira schema (trade_logger.init_db(), all
+    migrations applied). Empty rows. trade_logger writes go to this file."""
+    from monitoring import trade_logger
     db_path = tmp_path / "seeded_trades.db"
-    conn = sqlite3.connect(str(db_path))
-    conn.executescript("""
-        CREATE TABLE trades (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            symbol TEXT NOT NULL,
-            side TEXT NOT NULL,
-            entry_price REAL NOT NULL,
-            exit_price REAL,
-            entry_size_usd REAL NOT NULL,
-            entry_size_coin REAL NOT NULL,
-            tp1_hit INTEGER DEFAULT 0,
-            tp2_hit INTEGER DEFAULT 0,
-            sl_hit INTEGER DEFAULT 0,
-            pnl_usd REAL,
-            opened_at TIMESTAMP NOT NULL,
-            closed_at TIMESTAMP,
-            close_reason TEXT
-        );
-        CREATE TABLE daily_snapshots (
-            date TEXT PRIMARY KEY,
-            account_value REAL NOT NULL,
-            total_pnl REAL,
-            n_trades INTEGER,
-            n_wins INTEGER,
-            withdrawable REAL
-        );
-        CREATE TABLE withdrawals (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            amount_usd REAL NOT NULL,
-            hl_tx_hash TEXT,
-            arb_swap_tx TEXT,
-            mm_send_tx TEXT,
-            status TEXT NOT NULL,
-            created_at TIMESTAMP NOT NULL,
-            completed_at TIMESTAMP
-        );
-    """)
-    conn.commit()
-    conn.close()
+    monkeypatch.setattr(trade_logger, "DB_PATH", db_path)
+    trade_logger.init_db()
     yield str(db_path)
 
 

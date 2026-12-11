@@ -77,7 +77,11 @@ def notify_shutdown(reason: str = "normal"):
 
 
 def notify_daily_summary(stats: dict):
-    pnl_emoji = "📈" if stats["pnl_usd"] >= 0 else "📉"
+    """Daily summary, counted per POSITION (asset, entry time), never per row.
+    Net P&L is after fees; it comes from fills where the row has a recorded
+    exit fill, otherwise from logged pnl_usd (flagged)."""
+    net = float(stats.get("net_pnl_usd", 0.0))
+    pnl_emoji = "📈" if net >= 0 else "📉"
     bal = stats.get("balance") or {}
     # Unified account: marginSummary.accountValue = total tradeable equity
     # (spot+perp USDC merged). Fallback ke stats["capital"] kalau balance
@@ -86,22 +90,28 @@ def notify_daily_summary(stats: dict):
     pending_withdraw = float(
         stats.get("pending_withdraw", stats.get("usdt_wallet", 0))
     )
+    positions = stats.get("positions") or []
+    n_pos = int(stats.get("positions_count", len(positions)))
 
     msg = (
         f"📊 <b>Solvira Daily Summary</b>\n"
         f"Date: <code>{_esc(stats['date'])}</code>\n\n"
-        f"Trades: {stats['total_trades']}\n"
-        f"Wins/Losses: {stats['wins']}/{stats['losses']}\n"
-        f"Win Rate: {stats['win_rate']:.1%}\n"
-        f"{pnl_emoji} PnL: ${stats['pnl_usd']:+.2f} ({stats['pnl_pct']:+.2f}%)\n\n"
-        f"💰 <b>Unified equity: ${unified_equity:.2f}</b>\n"
+        f"Positions with closes today: {n_pos}\n"
+        f"{pnl_emoji} Net P&amp;L (after fees): ${net:+.2f}\n"
+    )
+    for p in positions[:10]:
+        flag = " (logged)" if p.get("logged_rows") else ""
+        msg += f"• {_esc(p['asset'])}: ${float(p['net_pnl_usd']):+.2f}{flag}\n"
+    if len(positions) > 10:
+        msg += f"• … {len(positions) - 10} more\n"
+    n_logged = int(stats.get("positions_on_logged_pnl", 0))
+    if n_logged:
+        msg += (f"<i>{n_logged}/{n_pos} on logged P&amp;L (decision mid, "
+                f"excludes exit slippage)</i>\n")
+    msg += (
+        f"\n💰 <b>Unified equity: ${unified_equity:.2f}</b>\n"
         f"💵 Pending withdraw: ${pending_withdraw:.2f}\n"
     )
-
-    if stats.get("top_trade"):
-        msg += f"\nTop: {_esc(stats['top_trade']['asset'])} {stats['top_trade']['pnl_pct']:+.1f}%"
-    if stats.get("worst_trade"):
-        msg += f"\nWorst: {_esc(stats['worst_trade']['asset'])} {stats['worst_trade']['pnl_pct']:+.1f}%"
 
     send(msg, "daily_summary", force=True)
 
@@ -137,10 +147,10 @@ def send_alert(text: str, category: str = "general") -> bool:
     return send(f"⚠️ {_esc(text)}", category, force=True)
 
 
-def notify_review_ready(suggestions_summary: str):
+def notify_weekly_report(report_text: str):
+    """Deterministic weekly performance report (plain numbers, no suggestions)."""
     msg = (
-        f"📝 <b>Weekly Review Ready</b>\n\n"
-        f"{_esc(suggestions_summary[:1500])}\n\n"
-        f"⚠️ TIDAK auto-deploy. SSH ke VPS untuk review &amp; approve."
+        f"📝 <b>Weekly Performance Report</b>\n\n"
+        f"<pre>{_esc(report_text[:3500])}</pre>"
     )
     send(msg, "review", force=True)
