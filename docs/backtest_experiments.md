@@ -2153,3 +2153,40 @@ Sharpe, H1, H2 and stress are annualised net Sharpes; DSR is reference only; plc
 **Status (12l).** Slot 13 is spent. The program's count of scored variants is 134. No candidate, no
 nomination; the holdout stays sealed. Files (not tracked): `backtest/output/a12/report.txt`,
 `report.json`, `power_block.txt`, `runs/`, `placebo/`.
+
+## Amendment 14 — run log (2026-12-11)
+
+Pre-outcome steps only; no combination's expectancy, take-profit rate or P&L has been computed for
+reading. Registration: e6960f8 (amendment text), a221bfc (data note 14p).
+
+DATA (14c). 5m download by the operator: 92/93 symbols over REST, SXPUSDT from the Binance archive
+(14p); 6,255,154 of 6,262,560 planned bars. Timestamps at/after 2026-04-01: 0. Duplicates: 0. OHLC
+violations and non-positive prices: 0. Missing bars: 7,406 (0.118%), all LUNAUSDT after its May-2022
+collapse (longest gap 37,030 min), handled by the registered data-stop rule. 5m aggregated to 1h vs
+A12's 1h klines: 521,262 complete hours compared; 41 price cells differ by more than 1e-9, almost all
+on 2024-10-28 20:00–21:59 UTC across 12 coins (worst: WIFUSDT high, 4.56%), plus 2022-05-28 17:00
+opens (APE, NEAR, ZIL; ≤ 2.1 bps) and SOL 2023-11-10 15:00 high (0.30%). Reported, not altered: 1h
+signals use A12's 1h klines and barrier paths use 5m, as registered.
+
+WORLD. 488,672 member coin-bars inside E (1 without a 5m entry bar), 119 condition columns
+(49 registered + 70 veto-only neighbours).
+
+GATE 1 (causality), 20 cuts x (5 sampled symbols + BTC). Run 1: 3 differences, all one BTCUSDT trade
+(entry 2022-12-28 17:00) whose 7-day time stop fell exactly on the cut 2023-01-04 17:00: the full data
+exits at the open of the bar opening at the cut; truncated data excludes that bar by construction and
+records a data stop at the same exit time. A fault in the gate's comparison (exit <= cut instead of
+exit < cut), not look-ahead in the engine; fixed in the gate. Run 2 (same seed and cuts): 1,283,798
+condition rows and 1,282,683 closed outcomes compared, 0 failures. PASS.
+GATE 2 (barrier unit tests, backtest/tests/test_a14_engine.py): 13 passed. PASS.
+GATE 3 (accounting): every identity error <= 3.5e-15 (threshold 1e-12). PASS.
+GATE 4 (null world): not run; see the operator's decision on its two clauses.
+
+EFFECTIVE N (14d, entry-set overlap only): Li–Ji M_eff = 1,201 of 1,776 non-empty sampled
+combinations (2,000 drawn, seed 20261211) over 335,311 stage-1 coin-bars; about 46,000 if scaled to
+N = 68,200. Reported only.
+
+DISCLOSURES. (1) While timing the world build on BTCUSDT, SOLUSDT and SXPUSDT, the counts of exit
+types over all their coin-bars (both stages, unconditional, before costs) were printed: 36,329
+take-profit, 54,378 stop, 534 time, 31 cutoff exits. No combination or baseline statistic was printed.
+(2) The screen was timed on 3,000 random combinations of the real world; its statistics were
+discarded unread.

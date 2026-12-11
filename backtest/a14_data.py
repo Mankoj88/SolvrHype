@@ -62,6 +62,13 @@ def to_ms(t: pd.Timestamp) -> int:
     return int(t.value // 1_000_000)
 
 
+def to_ms_series(ts) -> "np.ndarray":
+    """UTC timestamps (Series / DatetimeIndex / array) -> int64 epoch milliseconds."""
+    import numpy as np
+    s = pd.Series(pd.DatetimeIndex(ts))
+    return ((s - pd.Timestamp(0, tz="UTC")) // pd.Timedelta(milliseconds=1)).to_numpy(np.int64)
+
+
 def member_windows(universe: pd.DataFrame) -> dict[str, list[tuple[int, int]]]:
     """{symbol: [(start_ms, end_ms_inclusive), ...]} — spells clipped to E0, extended by
     7 days, capped at the cutoff, overlaps merged."""
