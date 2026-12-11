@@ -1765,3 +1765,248 @@ folder held 6 such files by 2026-12-11. They contained no market data and were d
 2026-12-11, after the test leak was fixed (commit 32b0183). The real live-bot snapshots are in
 `backtest/data_local/ctx_snapshots/`, now moved to `backtest/data_local/holdout_sealed/ctx_snapshots/`,
 and on the VPS under `data/ctx_snapshots/`.
+
+## Amendment 14 — 2026-12-11
+
+Made while the holdout is still sealed. TRAIN only until stage 3 is approved: no data of any kind
+dated 2026-04-01 or later is read, from any source; every download request ends at or before
+2026-03-31 23:59:59.999 UTC and every loader cuts there at read time. Registered 2026-12-11, before
+any 5-minute data was downloaded and before any indicator state, barrier outcome, combination,
+baseline, statistic or P&L of this amendment existed. The operator specified the design, reviewed a
+draft the same day (docs/drafts/amendment_14_DRAFT.md) and settled its open choices (14o).
+Done before registration, for sizing only: A12's members.csv and window.json (train metadata) were
+read for member counts; the search-space size and the detectable effects below were computed from
+counts and formulas only. No price, return or funding value was read.
+
+NUMBERING. Number 13 was reserved for the Kronos/KiT forecast plan. Its part A, a feasibility audit
+(training cutoffs, crypto support, clean windows, hardware), was written as commit ba59003
+(2026-11-11 22:19 +07:00) on the local branch exp7-breakout-retest, which was never merged into main;
+it used no budget slot, ran no model on market data and scored nothing. Its forecasting stages were
+never registered. backtest/data_local/a13/ contains only a Python environment, listed by names and
+dates without opening any file: venv/ (Include, Lib, Scripts, share, pyvenv.cfg; created
+2026-11-11 22:11–22:14 +07:00), with packages such as torch, huggingface_hub, einops, safetensors,
+numpy and pandas installed and no model weights, data or output files. Nothing in it was run on real
+data or produced a scored result.
+
+### 14a. Hypothesis, and departures from the locked sections
+HYPOTHESIS: some combination of 2–5 standard technical conditions, used as a long-only entry filter on
+1h bars, gives a fixed barrier trade (stop −2%, take-profit +3%, time stop 7 days) a net expectancy
+per trade above zero and above a random-entry baseline matched to the combination's coin-month mix.
+
+WHAT THIS DESIGN CAN AND CANNOT DETECT, in plain words. Stage 1 screens 68,200 combinations, so it
+only lets through strong edges: in practice a take-profit-first rate of roughly 50% or more, against
+a break-even near 43% (14j). Modest edges, around 45–47%, will almost always fail it even if they are
+real. A negative result therefore means "no strong indicator combination exists for this geometry on
+these markets", not "nothing works".
+
+DEPARTURES, stated so they cannot be missed:
+1. Same data as amendment 12. A12 searched 122 technical systems (EMA, Donchian, MACD, RSI,
+   Bollinger, SuperTrend, PSAR, time-series momentum, ADX filters) on the SAME point-in-time Binance
+   top-10 universe over the SAME window [2020-09-01, 2026-04-01), and its per-half results were read.
+   Both stage-1 and stage-2 windows are therefore already examined with overlapping indicators.
+   Stage 2 is a check, not a clean validation; the holdout (stage 3) is the only clean test.
+2. Exits. A12 excluded take-profit and stop-loss to keep them out of N. Here one geometry is fixed in
+   advance and is not a dimension of N.
+3. Metric. The locked default metric is replaced by net expectancy per trade (14g). The
+   take-profit-first rate is a condition, tested against its exact break-even.
+4. Holdout memory (as A12 departure 5). The operator has watched the market through part of the
+   holdout, and the assistant's training data may extend into its first months. A holdout pass is
+   weaker evidence than a clean out-of-sample test.
+
+### 14b. Trades
+- The signal is evaluated at each 1h bar close on the UTC lattice. 4h conditions use the last 4h bar
+  closed at or before that time (4h bars aggregated as in A12 12b). Entry at the next 1h open.
+- Long only. No short outcome is computed.
+- One position per coin; a signal while that coin's position is open is ignored.
+- Exit, resolved on Binance 5m bars from the entry time:
+    - stop at entry × 0.98, take-profit at entry × 1.03; the first touched counts. If both are touched
+      in one 5m bar, the stop counts first;
+    - fill at the barrier price, except when a 5m bar OPENS beyond the barrier: then at that open
+      (stop or take-profit alike), with the stated slippage on top;
+    - otherwise exit at the 5m open 7 × 24 h after entry (time stop).
+- Membership (A12 12c, unchanged): entries only while the coin is a member. No new entries once it
+  leaves the top 10; a position already open runs to its own exit. If a coin's 5m data stops (gap of
+  24 h or more, or delisting), its position is closed at the close of the last 5m bar before the stop.
+- Costs per side on notional: HL taker 0.045% plus slippage 0.020% (BTC, ETH) or 0.040% (all other
+  coins). Stage 2 also runs at 2× (fee + slippage). Funding: A12 12b's series and rule (HL rate where
+  an HL record exists, else Binance), charged at each settlement while the position is open, on the
+  entry notional, a positive rate meaning longs pay.
+- BREAK-EVEN. With every trade at a barrier: p* = (2 + c + f) / 5, c = round-trip cost in %, f =
+  funding paid in %. That is 42.6% (BTC/ETH, f = 0) and 43.4% (other coins, f = 0); 43.2–44.6% with
+  0.03–0.06% funding per trade. Each combination's exact break-even is computed from its own trades:
+  the take-profit-first rate p* at which its net expectancy would be zero, holding its cost mix,
+  funding, stop/take-profit fill prices and time-stop outcomes fixed.
+- REFERENCE: a driftless log-price hits +3% before −2% with probability 40.6%. The geometry adds no
+  edge by itself.
+
+### 14c. Universe and data
+- Universe: A12's point-in-time monthly top 10 (backtest/data_local/a12/universe.csv and
+  members.csv), unchanged: 94 symbols, 670 member-months inside [2020-09-01, 2026-04-01), 213 spells,
+  5 delisted.
+- Signals: A12's Binance 1h klines (on disk, train only). BTC context uses BTCUSDT's 1h series.
+- Barrier path: Binance USDT-M 5m klines, NEW, from REST GET fapi/v1/klines (A12 confirmed delisted
+  symbols are served), per member spell clipped to start at 2020-09-01, from the spell start to the
+  spell end + 7 days, never past 2026-03-31 23:59:59.999 UTC. Every request passes
+  download_binance.guard(); a row at or after the cutoff is dropped in memory and counted (must be
+  0). Expected ≈ 6.2 M rows, ≈ 4,200 requests, ≈ 250 MB. Tool: backtest/a14_data.py, written after
+  this registration.
+- A position whose 7-day path would cross 2026-03-31 23:59:59.999 is closed at the last train 5m
+  close (counted and reported). No holdout bar is read to finish it.
+- QUALITY REPORT before any result: per spell the missing 5m bars, OHLC violations, non-positive
+  prices, and the check that 5m bars aggregated to 1h equal A12's 1h klines (any mismatch reported).
+- VENUE CHECK (report-only, never a pass condition): the stage-2 candidates on HL Reservoir agg/5m,
+  read through the row filter timestamp < 2026-04-01, 2025-07-31 .. 2026-03-31.
+
+### 14d. Search space (fixed; nothing added after results)
+Conventions as A12 12e (EMA and Wilder smoothing, closed bars only, population SD). Each condition is
+a state at the signal bar close.
+- TREND, on 1h or on 4h (20 conditions): EMA20 > EMA50 / EMA20 < EMA50; close > EMA200 / close <
+  EMA200; ADX(14) > 25 / ADX(14) < 20; SuperTrend(10, 3) up / down; Donchian(20) position
+  (close − min low) / (max high − min low) of the last 20 bars ≥ 2/3 / ≤ 1/3.
+- MOMENTUM, 1h (12): RSI(14) < 30 / 30–50 / 50–70 / > 70 (half-open: [30, 50), [50, 70]);
+  MACD(12, 26, 9) histogram > 0 / < 0 / MACD crossed above its signal within the last 3 bars;
+  ROC(12) > 0 / < 0; Stochastic(14, 3, 3) %K < 20 / %K > 80 / %K crossed above %D within the last 3
+  bars with %K < 20 at the cross.
+- VOLATILITY, 1h (9): ATR(14)/close as a percentile of its trailing 90 days (2,160 bars) < 33 /
+  33–67 / > 67; Bollinger(20, 2) %B < 0 / 0–0.5 / 0.5–1 / > 1; band width (upper − lower)/middle as a
+  trailing-90-day percentile ≤ 20 / ≥ 80.
+- VOLUME, 1h (4): volume z-score over the last 20 bars > 1.5 / < −0.5; OBV least-squares slope over
+  the last 20 bars > 0 / < 0.
+- BTC CONTEXT (4): BTC's last closed 4h bar above / below its 4h EMA200; BTC's 24h return (last 1h
+  close vs the 1h close 24 bars earlier) ≥ +3% / ≤ −3%.
+A combination takes at most one condition per family and 2–5 conditions in total.
+N = 872 (2) + 7,040 (3) + 25,728 (4) + 34,560 (5) = 68,200.
+EFFECTIVE N: estimated BEFORE any outcome is computed, from the overlap of entry sets only: the Li–Ji
+eigenvalue count on the correlation matrix of the entry indicators of a seeded random sample
+(seed 20261211) of 2,000 combinations over all coin-bars of stage 1. Reported, not used in a decision.
+WARM-UP: a coin-bar is eligible once every indicator of the combination is defined (e.g. 4h EMA200
+needs 200 4h closes; percentiles need 2,160 1h bars).
+NEIGHBOURS (veto-only, not counted in N): each threshold one step either way: RSI edges ±5; ADX
+25 -> 20/30 and 20 -> 15/25; Donchian thirds -> quarters and 2/5; MACD and Stochastic cross windows
+2 and 4 bars; Stochastic 15/25 and 75/85; percentile edges ±10; %B edges ±0.1; z-score 1.0/2.0 and
+−0.25/−1.0; BTC return ±2%/±4%. EMA, SuperTrend, OBV and EMA200 states have no threshold and no
+neighbour.
+
+### 14e. Evaluation (all stages)
+- Per coin and 1h bar inside the stage window: the barrier outcome, holding time, fill prices and net
+  return of a long entry, from one pass over 5m data.
+- Each combination is a mask over coin-bars. The one-position-per-coin rule is applied BEFORE any count
+  or statistic, at every stage: overlapping bar-level outcomes are not separate trades.
+- Inference is clustered by ISO week across all coins (the ten coins' daily returns have a
+  participation ratio of about 2, so trades in the same week are not independent). A trade belongs to
+  the week of its entry.
+- MATCHED BASELINE per combination: every coin-bar in the stage window with the one-position rule
+  applied per coin (the unconditional trade stream), reweighted so its coin-month mix equals the
+  combination's trades. Its expectancy and take-profit-first rate are the baseline.
+
+### 14f. Stage 1 — screen, [2020-09-01, 2024-07-01)
+PASS iff all five hold:
+1. Net expectancy per trade > the matched baseline's, significant under Benjamini–Hochberg at
+   q = 0.10 across all N = 68,200. p-values are one-sided, from the week-clustered t-statistic of
+   (trade net return − matched baseline expectancy), with the baseline's own clustered variance
+   added. Combinations with fewer than 300 trades get p = 1 (they stay in N).
+2. Net expectancy > 0, and take-profit-first rate > its exact break-even and > the matched baseline's
+   rate.
+3. At least 300 trades after the one-position rule.
+4. Net expectancy > 0 in each half: [2020-09-01, 2022-08-01) and [2022-08-01, 2024-07-01).
+5. No neighbour (14d) has net expectancy of the opposite sign.
+KEEP at most 20 passers, ranked by the one-sided 95% lower confidence bound of net expectancy per trade
+(week-clustered); ties by trade count, then by combination index.
+
+### 14g. Stage 2 — check, [2024-07-01, 2026-04-01), on the ≤ 20 kept only
+PASS iff all hold, at base costs unless stated:
+1. Net expectancy per trade > 0, one-sided 5% with Holm's correction across the kept candidates,
+   week-clustered.
+2. Take-profit-first rate > its exact break-even.
+3. Net expectancy > 0 at 2× (fee + slippage).
+If none passes, the stop rule (14l) applies. If several pass, the operator chooses at most one for
+stage 3; the ranking offered is stage 2's one-sided 95% lower bound of net expectancy.
+
+### 14h. Stage 3 — holdout, one candidate, only with the operator's explicit approval
+One run from 2026-04-01 00:00 UTC to the end of the latest complete ISO week at approval, with no
+waiting for more data, behind --i-am-evaluating-the-holdout; same code, universe rule (membership
+from Binance volume known at each month start), costs and funding. PASS iff:
+  (i) take-profit-first rate > its exact break-even, one-sided 5%, week-clustered; and
+  (ii) net P&L > 0.
+If the holdout's net expectancy is positive but it fails (i) or (ii), the only allowed next step is a
+pre-registered paper-trading period with its own pass rule. No new search on any data.
+
+### 14i. Weekly reporting (every stage, every surviving candidate)
+Non-compounded, fixed sizing: 25% of a constant equity per position, at most 4 positions at once.
+When more than 4 signals would be open, the earlier signal wins; ties by the coin's monthly volume
+rank (A12 universe.csv), then by symbol. Reported: weekly P&L, share of profitable weeks, worst week,
+max drawdown, longest losing streak in weeks, trades per week; the same in R units, 1R = the loss at
+the stop including costs = 25% × (2% + 0.13–0.17%) ≈ 0.53–0.54% of equity. Reporting only: the
+stage statistics use every trade of the one-position-per-coin stream, not the 4-slot portfolio.
+
+### 14j. Detectable effects (planning values; the scorer recomputes them from the real trade counts and
+design effects and writes them to its own file BEFORE any outcome is printed)
+Take-profit-first rate needed against a 43.4% break-even (normal approximation; design effect =
+variance inflation from week clustering):
+| stage | test | trades | design effect | rate needed |
+|---|---|---|---|---|
+| 1 | BH q = 0.10, one discovery (worst case), N = 68,200, z = 4.67 | 300 | 1 | 56.8% |
+| 1 | same | 300 | 2 | 62.3% |
+| 1 | same | 1,000 | 2 | 53.8% |
+| 1 | same | 2,000 | 2 | 50.7% |
+| 1 | same | 5,000 | 2 | 48.0% |
+| 2 | Holm over 20, z = 2.81 | 500 | 2 | 52.2% |
+| 2 | same | 2,000 | 2 | 47.8% |
+| 3 | one-sided 5% | 360 | 2 | 49.5% |
+Stage-1 power with 2,000 trades and design effect 2: true 47% ≈ 1%, 50% ≈ 32%, 52% ≈ 79%.
+Stage-3 power with 360 trades, design effect 2: true 46% ≈ 17%, 48% ≈ 34%, 50% ≈ 56%. The holdout can
+reject a broken candidate; it cannot confirm a working one.
+The z for N = 68,200 is 7.9% above that for N = 13,604 (4.67 vs 4.33): the bar grows with log N.
+
+### 14k. Engine gates (all must pass before any real outcome is read)
+1. CAUSALITY: for 20 random cut times, every indicator state, mask and barrier outcome computed on
+   data truncated at the cut equals the full-data value for entries whose exit is before the cut.
+2. BARRIER UNIT TESTS: same-bar stop-first; gap fills at the open; take-profit gap; time stop; data
+   stop; membership exit with the position running on; the train-cutoff close.
+3. ACCOUNTING: per trade, net = price P&L − costs + funding to 1e-12; 2× costs change only the cost
+   line.
+4. NULL WORLD (A12 12k.4's method on 5m bars: ratios to the previous close, scaled to zero mean
+   close-to-close return, resampled iid per symbol; 10 seeds; zero costs and funding; real volumes and
+   membership): every combination with ≥ 300 trades has a take-profit-first rate within ±4 SE of the
+   unconditional rate on the same resampled paths, and BH at q = 0.10 makes no more than 10% of seeds'
+   discoveries on average.
+A failure is an implementation fault: it is fixed, the gates re-run and the log records it.
+
+### 14l. Stop rule, multiplicity, status
+- STOP RULE: if no candidate passes stage 2, the indicator-combination hypothesis is closed for this
+  geometry and these markets. No new indicators, thresholds or exits are searched on this data
+  without a new amendment.
+- Budget: one slot (14), internal multiplicity N = 68,200 under stage 1's BH control. Stage 2 and the
+  holdout exist to catch stage 1's false discoveries.
+- Nomination, consuming the single-use holdout and any live change remain separate, explicit human
+  decisions.
+
+### 14m. Practical
+- Data tool: backtest/a14_data.py (resumable per symbol, manifest a14/manifest_5m.json), run by the
+  operator in their own terminal. The engine is not started until the operator confirms the download
+  finished.
+- Runtime estimates (re-timed once code exists; anything over an hour waits for the operator): data
+  ≈ 25–35 min; gates ≈ 20–40 min; outcomes ≈ 3 min; stage 1 ≈ 5–15 min (68,200 combinations);
+  stage 2 < 5 min. Peak memory ≈ 1–2 GB (one symbol's 5m history at a time; masks as packed bits).
+- One process at a time. A job killed by the host is not restarted without asking.
+- Results are appended to docs/backtest_experiments.md. New commits only.
+
+### 14n. Reasoning corrections accepted at review (2026-12-11)
+The draft corrected eight points of the original specification: both stage windows overlap A12, not
+only stage 2; four families cannot give five conditions (a fifth family was added); take-profit-first
+against break-even is replaced as the primary test by net expectancy; the random-entry baseline must
+be matched to the coin-month mix, or market drift alone could pass; one position per coin applies
+before any count, at every stage; trades are clustered by week; stage 1's multiplicity, not the
+300-trade minimum, binds; no short outcomes are computed in a long-only test.
+
+### 14o. Choices settled on 2026-12-11
+By the operator: Q1 numbering as above; Q2 overlap with A12 accepted as a departure; Q3 the BTC-context
+family added, 2–5 conditions; Q4 net expectancy primary, take-profit-first above its exact break-even
+a condition; Q5 Benjamini–Hochberg at q = 0.10 on week-clustered p-values; Q6 breadth kept; Q7 matched
+baseline by coin-month mix; Q8 no new entries after a coin leaves the top 10, open positions run on;
+Q9 no short computations; Q10 non-compounded weekly reporting with the tie-break of 14i; Q11 the
+holdout's low power accepted, no waiting, and the paper-trading rule of 14h; Q12 venue check
+report-only; Q13 gap fills at the 5m open plus slippage.
+Filled in by the assistant, within those decisions: the exact condition definitions and neighbour
+steps (14d), the BTC-context states, the half split (day floor(1,399/2)), the stage-2 ranking, the
+train-cutoff close, the gate-4 tolerance, and the effective-N seed.
