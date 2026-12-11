@@ -2216,3 +2216,11 @@ gate4eval): M = 41,871 combinations with >= 300 trades in all 10 seeds; Bonferro
 Phi^-1(1 - 0.05/(2 x 41,871)) = 4.857. Clause 1: max |pooled z| 3.692 <= 4.857, PASS. Clause 2: 0 of 10
 seeds with a discovery (<= 3), PASS. Report only: pooled z mean +0.058, SD 0.943, share |z| > 2 3.41%.
 GATE 4: PASS. All four engine gates passed; real outcomes may now be read.
+
+DETECTION TABLE (14j), stage 1 at the real trade counts, written to backtest/output/a14/
+detection_stage1.txt BEFORE any stage-1 outcome was printed (python -m backtest.a14_run detect; screen
+68,200 combinations in 224 s). Combinations with >= 300 trades: 37,141; trades per such combination
+p10 425, median 1,389, p90 5,405. Design effect (week clustering, 500 sampled): median 2.02 (p10 1.37,
+p90 3.05). Stage-1 bar z = 4.68. Take-profit-first rate needed (against 43.4%): 300 trades 62.4%; 425
+59.4%; 1,389 52.2%; 2,000 50.8%; 5,405 47.9%. Power at the median count: true 46% 0%, 48% 1%, 50% 12%,
+52% 45%. Stage-2 bar (Holm over 20) z = 2.81.

@@ -232,16 +232,223 @@ def eval_gate4() -> int:
 
 # =============================================================== stages
 
-def run_stage1() -> int:
+NL = chr(10)
+BP = 1e4
+X_LO = E.D.to_ms(pd.Timestamp("2024-10-28 20:00", tz="UTC"))     # 14q stage-2 exclusion window
+X_HI = E.D.to_ms(pd.Timestamp("2024-10-28 22:00", tz="UTC"))
+
+
+def accepted(w: E.World, combo, win: np.ndarray) -> np.ndarray:
+    return E.accept(np.flatnonzero(E.combo_mask(w, combo, win)), w.jump)
+
+
+def neighbour_combos(combo):
+    for j, c in enumerate(combo):
+        for nb in E.NEIGHBOURS.get(c, []):
+            yield c, nb, combo[:j] + (nb,) + combo[j + 1:]
+
+
+def split_timing(w: E.World, acc: np.ndarray, net: np.ndarray, win: np.ndarray, base_mean: float):
+    """14r.3 (report only): coin selection = trade net - same-time mean of the OTHER member coins'
+    bar outcomes; timing = that same-time mean - plain baseline. Trades with no other coin at their
+    entry time are left out of the split (counted)."""
+    rows = np.flatnonzero(win)
+    u, inv = np.unique(w.entry_ms[rows], return_inverse=True)
+    s, c = np.bincount(inv, weights=net[rows]), np.bincount(inv)
+    k = np.searchsorted(u, w.entry_ms[acc])
+    S, C = s[k] - net[acc], c[k] - 1
+    ok = C > 0
+    other = S[ok] / C[ok]
+    return dict(sel=float((net[acc][ok] - other).mean()), timing=float((other - base_mean).mean()),
+                split_n=int(ok.sum()))
+
+
+def weekly(w: E.World, acc: np.ndarray, net: np.ndarray, a, b) -> dict:
+    """14i: fixed 25% of a constant equity per position, at most 4 open; earlier signal wins, ties by
+    monthly volume rank, then symbol. P&L booked in the ISO week of the exit; every week of the window
+    counts (empty weeks are 0). R = 25% x (2% + round-trip cost at the stop) per trade."""
+    o = np.lexsort((w.sym[acc], w.vrank[acc], w.entry_ms[acc]))
+    taken, opn = [], []
+    for r in acc[o]:
+        t = w.entry_ms[r]
+        opn = [e for e in opn if e > t]
+        if len(opn) < 4:
+            taken.append(r)
+            opn.append(w.exit_ms[r])
+    taken = np.asarray(taken, np.int64)
+    pnl = 0.25 * net[taken]
+    sc = np.array([E.side_cost(s) for s in w.syms])[w.sym[taken]]
+    r_unit = 0.25 * (0.02 + sc * (1 + 0.98))
+    wk0 = (E.D.to_ms(a) - E.MONDAY_OFFSET) // E.WEEK_MS
+    wk1 = (E.D.to_ms(b) - 1 - E.MONDAY_OFFSET) // E.WEEK_MS
+    wk = np.clip((w.exit_ms[taken] - E.MONDAY_OFFSET) // E.WEEK_MS, wk0, None) - wk0
+    nw = int(max(wk1 - wk0 + 1, wk.max() + 1 if len(wk) else 1))
+    W = np.bincount(wk, weights=pnl, minlength=nw)
+    WR = np.bincount(wk, weights=pnl / r_unit, minlength=nw)
+    cum = np.cumsum(W)
+    dd = float((np.maximum.accumulate(np.r_[0.0, cum]) - np.r_[0.0, cum]).max())
+    streak = run = 0
+    for v in W:
+        run = run + 1 if v < 0 else 0
+        streak = max(streak, run)
+    active = np.bincount(wk, minlength=nw) > 0
+    return dict(port_trades=len(taken), skipped=len(acc) - len(taken), weeks=nw,
+                active_weeks=int(active.sum()), total_pct=100 * float(W.sum()), total_R=float(WR.sum()),
+                pos_share=float((W > 0).mean()), pos_share_active=float((W[active] > 0).mean()) if active.any() else float("nan"),
+                worst_pct=100 * float(W.min()), worst_R=float(WR.min()), maxdd_pct=100 * dd,
+                losing_streak=int(streak), trades_per_week=len(taken) / nw)
+
+
+def fmt_weekly(d: dict) -> str:
+    return (f"    weekly (14i, 4 slots x 25%): {d['port_trades']} trades ({d['skipped']} skipped for slots), "
+            f"{d['trades_per_week']:.2f}/week over {d['weeks']} weeks; total {d['total_pct']:+.2f}% "
+            f"({d['total_R']:+.1f} R); profitable weeks {100 * d['pos_share']:.0f}% of all, "
+            f"{100 * d['pos_share_active']:.0f}% of active; worst week {d['worst_pct']:+.2f}% "
+            f"({d['worst_R']:+.1f} R); max drawdown {d['maxdd_pct']:.2f}%; longest losing streak "
+            f"{d['losing_streak']} weeks")
+
+
+def run_detect() -> int:
+    """14j: screen stage 1 (outcomes stay in memory/parquet, nothing printed) and write the detection
+    table from the real trade counts and design effects BEFORE any outcome is read."""
     E.preflight([], extra=[G.CACHE])
     w = G.load_world()
     net = w.net
     df = screen(w, net, *E.S1, half=E.S1_HALF)
+    assert len(df) == E.n_combinations(), (len(df), E.n_combinations())
     deffs = design_effects(w, net, df, *E.S1)
     block = detection_block(df, deffs, E.n_combinations(), "stage 1, real trade counts")
-    (OUT / "detection_stage1.txt").write_text(block + "\n", encoding="utf-8")
+    (OUT / "detection_stage1.txt").write_text(block + NL, encoding="utf-8")
     df.to_parquet(OUT / "stage1_all.parquet")
-    E.log("detection block written: " + str(OUT / "detection_stage1.txt"))
+    print(block)
+    return 0
+
+
+def run_stage1() -> int:
+    """14f with 14r: BH q = 0.10 over all N; conditions 2-5; keep <= 20 by the 95% lower bound."""
+    assert (OUT / "detection_stage1.txt").exists(), "run `detect` first (14j)"
+    df = pd.read_parquet(OUT / "stage1_all.parquet")
+    w = G.load_world()
+    net = w.net
+    win = E.window_rows(w, *E.S1)
+    base = E.baseline(w, win, net)
+    df["c1"] = E.bh(df["p"].to_numpy(), 0.10)
+    df["c2"] = (df["mean"] > 0) & (df["tp_rate"] > df["be"]) & (df["tp_rate"] > df["base_tp"])
+    df["c3"] = df["n"] >= MIN_N
+    df["c4"] = ((df["half1"] > 0) & (df["half2"] > 0) & (df["share1"] >= 0.25)
+                & (df["share2"] >= 0.25))
+    pre = df["c1"] & df["c2"] & df["c3"] & df["c4"]
+    df["c5"] = False
+    vetoes = {}
+    for i in df.index[pre]:
+        combo = tuple(df.at[i, "combo"].split(" & "))
+        bad = []
+        for c, nb, nc in neighbour_combos(combo):
+            acc = accepted(w, nc, win)
+            m = float(net[acc].mean()) if len(acc) else float("nan")
+            if m < 0:
+                bad.append(f"{c}->{nb} n={len(acc)} {m * BP:+.1f}bp")
+        vetoes[i] = bad
+        df.at[i, "c5"] = not bad
+    df["pass"] = pre & df["c5"]
+    passed = df[df["pass"]]
+    kept = passed.sort_values(["lb", "n", "i"], ascending=[False, False, True]).head(20)
+    kept.to_csv(OUT / "stage1_kept.csv", index=False)
+    passed.to_csv(OUT / "stage1_pass.csv", index=False)
+    elig = df[df["c3"]]
+    pmin = float(df["p"].min())
+    L = ["STAGE 1 (14f with 14r), [2020-09-01, 2024-07-01)",
+         f"baseline (plain, {base.n:,} member coin-bars): net {base.mean * BP:+.2f} bp per bar, "
+         f"take-profit-first {100 * base.tp:.2f}%",
+         f"N = {len(df):,}; with >= {MIN_N} trades: {len(elig):,}",
+         f"smallest p = {pmin:.3g}; BH (q = 0.10) single-discovery threshold 0.10/N = {0.10 / len(df):.3g}",
+         f"condition 1 (BH discovery): {int(df['c1'].sum())}",
+         f"condition 2 (net > 0, TP > break-even, TP > baseline), among >= 300 trades: "
+         f"{int((df['c2'] & df['c3']).sum()):,}",
+         f"condition 4 (both halves > 0, >= 25% of trades each), among >= 300 trades: "
+         f"{int((df['c4'] & df['c3']).sum()):,}",
+         f"conditions 2-4 together (ignoring 1): {int((df['c2'] & df['c3'] & df['c4']).sum()):,}",
+         f"conditions 1-4: {int(pre.sum())}; neighbour veto removed {int((pre & ~df['c5']).sum())}",
+         f"STAGE 1 PASS: {len(passed)}; kept for stage 2: {len(kept)}"]
+    L.append(NL + "Descriptive only (not a pass): the 10 smallest p-values")
+    for _, r in elig.sort_values("p").head(10).iterrows():
+        L.append(f"  #{int(r['i'])} {r['combo']}: n {int(r['n'])}, net {r['mean'] * BP:+.1f} bp "
+                 f"(halves {r['half1'] * BP:+.1f} / {r['half2'] * BP:+.1f}, shares "
+                 f"{100 * r['share1']:.0f}/{100 * r['share2']:.0f}%), TP {100 * r['tp_rate']:.1f}% vs "
+                 f"break-even {100 * r['be']:.1f}% and baseline {100 * r['base_tp']:.1f}%, t {r['t']:.2f}, "
+                 f"p {r['p']:.2g}")
+    if len(kept):
+        L.append(NL + "KEPT (ranked by the one-sided 95% lower bound of net expectancy)")
+        for _, r in kept.iterrows():
+            acc = accepted(w, tuple(r["combo"].split(" & ")), win)
+            sp = split_timing(w, acc, net, win, base.mean)
+            L.append(f"  #{int(r['i'])} {r['combo']}: n {int(r['n'])}, net {r['mean'] * BP:+.1f} bp "
+                     f"(lb {r['lb'] * BP:+.1f}), TP {100 * r['tp_rate']:.1f}% (be {100 * r['be']:.1f}%), "
+                     f"p {r['p']:.2g}; split: coin selection {sp['sel'] * BP:+.1f} bp, timing "
+                     f"{sp['timing'] * BP:+.1f} bp ({sp['split_n']} trades)")
+            L.append(fmt_weekly(weekly(w, acc, net, *E.S1)))
+    text = NL.join(L)
+    (OUT / "stage1_report.txt").write_text(text + NL, encoding="utf-8")
+    print(text)
+    return 0
+
+
+def _s2_stats(w, acc, x, x2):
+    k = w.kind[acc]
+    mean = float(x.mean()) if len(x) else float("nan")
+    var = E.cluster_var(x, w.week[acc])
+    t = mean / math.sqrt(var) if var == var and var > 0 else float("nan")
+    return dict(n=len(acc), mean=mean, t=t, p=(1 - PHI.cdf(t)) if t == t else 1.0,
+                lb=mean - 1.645 * math.sqrt(var) if var == var else float("nan"),
+                tp=float((k == E.EXIT_TP).mean()) if len(k) else float("nan"),
+                be=E.be_rate(k, x) if len(k) else float("nan"),
+                mean2x=float(x2.mean()) if len(x2) else float("nan"))
+
+
+def run_stage2() -> int:
+    """14g on the kept candidates; 14q exclusion report; 14r split; 14i weekly."""
+    kept = pd.read_csv(OUT / "stage1_kept.csv")
+    if not len(kept):
+        msg = "STAGE 2: no candidate was kept by stage 1; nothing to check. Stop rule (14l) applies."
+        (OUT / "stage2_report.txt").write_text(msg + NL, encoding="utf-8")
+        print(msg)
+        return 0
+    w = G.load_world()
+    net = w.net
+    net2 = w.price - 2 * w.cost + w.fund
+    win = E.window_rows(w, *E.S2)
+    base = E.baseline(w, win, net)
+    recs = []
+    for _, r in kept.iterrows():
+        acc = accepted(w, tuple(r["combo"].split(" & ")), win)
+        st = _s2_stats(w, acc, net[acc], net2[acc])
+        keep = ~((w.entry_ms[acc] < X_HI) & (w.exit_ms[acc] > X_LO))
+        ax = acc[keep]
+        sx = _s2_stats(w, ax, net[ax], net2[ax])
+        recs.append(dict(i=int(r["i"]), combo=r["combo"], **st,
+                         **{f"x_{k}": v for k, v in sx.items()}, x_dropped=int((~keep).sum()),
+                         **split_timing(w, acc, net, win, base.mean), wk=weekly(w, acc, net, *E.S2)))
+    df = pd.DataFrame(recs)
+    df["holm"] = E.holm(df["p"].to_numpy(), 0.05)
+    df["pass"] = df["holm"] & (df["tp"] > df["be"]) & (df["mean2x"] > 0)
+    df.drop(columns="wk").to_csv(OUT / "stage2.csv", index=False)
+    L = ["STAGE 2 (14g), [2024-07-01, 2026-04-01)",
+         f"baseline (plain, report only): net {base.mean * BP:+.2f} bp per bar, TP {100 * base.tp:.2f}%",
+         f"candidates: {len(df)}; Holm one-sided 5%: {int(df['holm'].sum())}; STAGE 2 PASS: {int(df['pass'].sum())}"]
+    for _, r in df.sort_values("lb", ascending=False).iterrows():
+        L.append(f"  #{r['i']} {r['combo']}: n {r['n']}, net {r['mean'] * BP:+.1f} bp (lb {r['lb'] * BP:+.1f}), "
+                 f"t {r['t']:.2f}, p {r['p']:.3g}, Holm {'yes' if r['holm'] else 'no'}; TP {100 * r['tp']:.1f}% "
+                 f"vs be {100 * r['be']:.1f}%; 2x costs {r['mean2x'] * BP:+.1f} bp -> "
+                 f"{'PASS' if r['pass'] else 'fail'}")
+        L.append(f"    split (14r.3): coin selection {r['sel'] * BP:+.1f} bp, timing {r['timing'] * BP:+.1f} bp "
+                 f"({r['split_n']} trades)")
+        L.append(f"    excl. 2024-10-28 20:00-21:59 (14q, {r['x_dropped']} trades dropped): n {r['x_n']}, net "
+                 f"{r['x_mean'] * BP:+.1f} bp, t {r['x_t']:.2f}, TP {100 * r['x_tp']:.1f}% vs be "
+                 f"{100 * r['x_be']:.1f}%, 2x {r['x_mean2x'] * BP:+.1f} bp")
+        L.append(fmt_weekly(r["wk"]))
+    text = NL.join(L)
+    (OUT / "stage2_report.txt").write_text(text + NL, encoding="utf-8")
+    print(text)
     return 0
 
 
@@ -252,4 +459,4 @@ if __name__ == "__main__":
     if cmd == "gate4":
         seeds = [int(x) for x in sys.argv[2:]] or list(range(10))
         sys.exit(run_gate4(seeds))
-    sys.exit({"stage1": run_stage1}[cmd]())
+    sys.exit({"detect": run_detect, "stage1": run_stage1, "stage2": run_stage2}[cmd]())
