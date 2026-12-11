@@ -2209,3 +2209,10 @@ the operator's terminal.
 GATE 4 FIRST ATTEMPT (operator's terminal): stopped at start-up on a missing VETUSDT 5m file; nothing
 computed, no output written (backtest/output/a14 holds no gate-4 file). Cause and fix in note 14s;
 pre-flight now passes (93 symbols, 280 inputs).
+GATE 4 (null world, 14q; operator's terminal, seeds 0-4 and 5-9, pre-flight 93 symbols / 280 inputs,
+about 7.5 min per seed). Seeds' eligible combinations (>= 300 trades): 43,159-43,777; BH discoveries
+per seed: 0,0,0,0,0,0,0,0,0,0. Evaluated from the saved per-seed files (python -m backtest.a14_run
+gate4eval): M = 41,871 combinations with >= 300 trades in all 10 seeds; Bonferroni bar
+Phi^-1(1 - 0.05/(2 x 41,871)) = 4.857. Clause 1: max |pooled z| 3.692 <= 4.857, PASS. Clause 2: 0 of 10
+seeds with a discovery (<= 3), PASS. Report only: pooled z mean +0.058, SD 0.943, share |z| > 2 3.41%.
+GATE 4: PASS. All four engine gates passed; real outcomes may now be read.
