@@ -2080,3 +2080,170 @@ a row. Coverage: every stage row has 5m data except one LUNAUSDT row (entry 2022
 its collapse) with no 5m entry bar, which is excluded from every mask and the baseline by the
 entry-bar flag (as in the world build). The gate-4 and stage runners now check that every required
 input exists (A12 universe, 1h klines and funding, A14 5m, the world cache) before any computation.
+
+---
+
+## Amendment 15 — 2026-12-11
+
+Made while the holdout is still sealed. Registered before any funding, candle, HLP or DefiLlama value
+of this amendment was downloaded or read. The operator specified the strategy and the double-check
+protocol, answered the draft's questions (docs/drafts/amendment_15_DRAFT.md, v2) and settled the three
+conflicts it raised (15j). Done before registration, identity only: the Reservoir file
+date=2025-08-01 was read for coin ids and symbols (no price or volume was read): the USDC spot pairs
+@107 HYPE, @142 UBTC, @151 UETH, @156 USOL and the perps HYPE, BTC, ETH, SOL appear in it.
+
+### 15a. Question, primary metric, departures
+QUESTION. Over the train window, would a delta-neutral funding carry on Hyperliquid (long spot, short
+perp, same asset) have earned more than max(HLP, 0) over the same months, after all costs and USD 11
+per month of VPS? At what capital does it break even?
+N = 1: one fixed configuration; no parameter, indicator, threshold or exit search. Amendment 14 stays
+closed under 14l.
+PRIMARY METRIC (all stages and any holdout use): m = annualized net return at K = USD 1,000 after all
+costs and VPS, minus max(annualized HLP return, 0), over the same period. Annualized means
+(period P&L / K) x 8,760 / hours in the period (simple, not compounded); HLP's annualized return is its
+flow-corrected period return (15f) x 8,760 / hours between the HLP points used.
+STAGES: Stage 0 (15e) is a can't-pass bound that can only stop the amendment. Stage 1 (15d) runs only
+on the operator's word. A holdout run happens only with the operator's explicit approval and uses the
+LOCKED holdout criteria unchanged on m: same sign as train, and magnitude >= 50% of the train
+magnitude.
+DEPARTURES:
+1. The locked default metric is replaced by m.
+2. Universe: four pairs chosen by asset identity (15c), not by the bot's live volume filter. The rule
+   is point in time at the window start (presence in the 2025-08-01 Reservoir data) with no look-back
+   before 2025-08-01; no pair is selected on later survival or volume.
+3. Report-only context (15e) uses data before the locked TRAIN start: each pair's own longest window
+   and perp funding from 2023-05. It is never a pass or stop input.
+
+### 15b. Holdout and data hygiene (overrides everything below)
+- The operator's account was first funded on 2026-05-06; all its fills, funding and fees are in the
+  holdout. This amendment reads none of them.
+- Every request sets endTime <= 2026-03-31T23:59:59.999Z. Responses with later rows (HLP vaultDetails,
+  DefiLlama) are cut in memory before anything is stored or printed; only the count of dropped rows is
+  logged. Raw API responses are never printed.
+- HOLDOUT ASSERT: after writing, every stored file is re-read and any timestamp >= 2026-04-01T00:00Z
+  fails the run.
+- Pair identity comes from train-dated Reservoir files, not current snapshots. Credential files are
+  never opened or printed.
+
+### 15c. Universe and window
+- UNIVERSE: each of HYPE/HYPE, UBTC/BTC, UETH/ETH and USOL/SOL whose USDC spot pair and perp both
+  appear in the Reservoir data dated 2025-08-01. TRUMP, PUMP and PURR are excluded. No volume floor.
+- PRIMARY WINDOW for every pair in the universe: 2025-08-01 00:00 to 2026-03-31 23:00 UTC (the last
+  hourly bar of train). Funding settlements counted: hours t with 2025-08-01 00:00 < t <= 2026-03-31
+  23:00 (5,831 hours). "Hours in the period" = settlements counted.
+- CAPITAL: K = USD 1,000 split equally at the start, K_p = K / n_pairs; no reallocation between pairs
+  afterwards; every pair stays in until the cutoff.
+- HALVES: split at M = the allTime HLP data point nearest the window's midpoint, floored to the hour.
+  First half: settlements in (start, M]; second half: (M, end].
+- REPORT ONLY: each pair's first spot trading day (first HL 1d spot candle) and its median daily spot
+  volume (1d spot candle volume x close, USD) over the primary window; if K* exists (15f), the perp
+  notional per pair at K* (2/3 x K* / n_pairs) as a share of that median.
+
+### 15d. Trades (Stage 1; nothing built until the operator says so)
+- Long spot quantity q, short perp quantity q, isolated short margin at L = 2, no spot credit.
+  Capital per pair = spot value + perp equity = 1.5 q R at a (re)balance price R.
+- Liquidation price from the position at the start of each bar: P_liq = (e/q + P0)/(1 + mmr); after a
+  (re)balance at R, 1.5 R/(1 + mmr). mmr from a train-dated HL source, else the most conservative
+  documented value for that asset, source named.
+- Hourly bars (primary): if the bar high >= P_liq, LIQUIDATION: the margin is lost, the pair is closed
+  at the bar close with costs, reported. Otherwise, if the high >= the upside trigger (halfway from R to
+  P_liq) or the low <= the downside trigger (short leverage down to 1x, price 0.75 R), rebalance at the
+  trigger price: both legs trade the same quantity back to L = 2, with taker fees and the half-spread.
+- Funding: HL hourly rate x perp notional at each settlement held; a positive rate is received.
+- Always on: exits only on margin failure and at the cutoff (close of the 2026-03-31 23:00 bar). No
+  funding exit.
+- Costs: HL base tier for the whole window, every fill taker: perp 0.045%, spot 0.070%. Half-spread
+  0.02% (HYPE, UBTC, UETH), 0.05% (USOL). Stress: half-spreads x 3; if the verdict flips, FRAGILE.
+- VPS: USD 11 per 730 hours, prorated by hours in each period.
+- Hedge P&L = spot P&L + perp P&L; the spot-perp basis is measured, not assumed zero.
+
+### 15e. Stage 0: can't-pass bound (runs first; it can only STOP the amendment)
+Same universe, window, halves, HLP figures and VPS as the primary. Per pair p:
+- r_h = HL hourly funding rate at settlement h (missing hour: 0, reported under b2).
+- BASIS: basis_d = spot close / perp close - 1 on HL 1d candles; a candle belongs to a period if its
+  open time t satisfies period start <= t <= period end (M itself counts in both halves).
+  a_p(P) = max(1%, max - min of basis_d over the candles of period P).
+- COMPOUNDING NOTIONAL: B_0 = K_p x (1 + a_p(full)); B_h = B_(h-1) x (1 + max(r_h, 0)) over the full
+  window's settlements. Only positive hours count (a free, perfect-foresight exit); zero fees and spread.
+- PERIOD BOUND: U_p(P) = (B at P's last settlement - B at P's start) + a_p(P) x B at P's start.
+  U(P) = sum over pairs of U_p(P).
+- WHY NOTIONAL <= CAPITAL IN THE PRIMARY (required by the operator): between (re)balances capital is
+  1.5 q R up to funding, costs and basis, and notional is q P, so notional/capital = P / (1.5 R). The
+  largest value before a rebalance is at the upside trigger, (2/3 + 1/(1 + mmr))/2 <= 0.834 for any
+  mmr >= 0; at the downside trigger it is 0.5, right after a rebalance 2/3, and on a liquidation bar
+  1/(1 + mmr) <= 1. The ratio is against CURRENT capital, which can grow above K_p through funding and
+  basis gains; B compounds the bound's own positive funding from an allowance-raised start, so it is
+  at least the primary's capital in every hour. Size of this choice: with funding near the anchor for
+  8 months, compounding plus the raised start add roughly 4-6% to the bound's funding income, which is
+  under 1% of capital.
+- STOP RULE: for each period P (full window, first half, second half):
+  hurdle(P) = max(annualized HLP return over P, 0) x K x hours(P) / 8,760;
+  VPS(P) = 11 x hours(P) / 730;
+  shortfall(P) = hurdle(P) - (U(P) - VPS(P)).
+  If shortfall(P) > USD 10 (1% of capital) in at least one period, Amendment 15 FAILS at Stage 0: no
+  engine is built and the amendment is closed. A smaller shortfall, or none, means "proceed". The USD 10
+  margin covers intraday basis at rebalances and rebalance timing, which the bound does not model.
+  Stage 0 never passes the amendment.
+- CONTEXT (report only): the same bound per pair over its own longest window (from the later of its
+  first spot day and its first funding hour, to the cutoff; daily basis), annualized on K_p; funding-only
+  figures per perp from 2023-05 (or its first funding hour) on a notional of 1: annualized mean rate,
+  annualized positive-only rate, share of negative hours and their annualized cost, by year and in total;
+  per pair in the primary window, the share of negative-funding hours and their cost in USD on K_p;
+  capacity: K*_0 = 132 / (r_U - max(r_HLP, 0)) with r_U the bound's annualized return on K over the
+  full window (a floor for K*, since the bound exceeds the primary), and the perp notional per pair at
+  K*_0 and at K as a share of the pair's median daily spot volume.
+
+### 15f. Hurdle and pass rule (Stage 1)
+- HLP (vault 0xdfc24b077bc1425ad1dea75bcb6f8158e10df303): vaultDetails portfolio "allTime"
+  accountValueHistory and pnlHistory at their own resolution (at least monthly), points at or before
+  the cut only. Flow-corrected step return g_i = (pnl_i - pnl_(i-1)) / accountValue_(i-1); period
+  return = product(1 + g_i) - 1 from the point nearest the period start to the point nearest its end.
+  The 4-day withdrawal lockup is ignored, and the conclusion says so.
+- PASS at K = USD 1,000: m > 0 over the full window AND in each half.
+- K* = 132 / (r_s - max(r_HLP, 0)), r_s = annualized return after trading costs, before VPS, full
+  window. If the denominator is <= 0: "there is no break-even capital", in those words.
+- ADL stress (report only): the short is ADL-closed at the 2025-10-10 perp low and the spot re-hedged
+  one hour later with taker costs, stated as months of the median month's carry that one event erases.
+
+### 15g. Checks (nothing counts as a result until a-c pass; anything unchecked is labelled UNVERIFIED)
+a. ACCOUNTING (Stage 1): a1 funding 0 and no rebalance -> net = minus charged fees and spreads, to
+   1e-12; a2 spot = perp at every bar, costs 0 -> hedge P&L exactly 0 at every bar, rebalances
+   included; a3 total funding = sum of rate x notional, to 1e-12.
+b. FUNDING AND HLP: b1 per-asset funding over the primary window from a second, independent pagination
+   (calendar-month requests) equals the first download hour by hour; b2 UNITS: the modal hourly rate
+   in each pair's primary window must be exactly 0.0000125, else the run STOPS and shows the operator;
+   reported: share of hours at that value, missing and duplicated hours; b3 HLP: flows =
+   delta accountValue - delta pnl, timestamps of both series aligned with no gaps. INTERNAL ONLY (it
+   cannot catch an error common to both series). Soft external check: DefiLlama's HLP series, if one
+   exists, cut at the cutoff in memory. At Stage 1, if AWS works: s3://hyperliquid-archive/asset_ctxs
+   for train days only as the independent funding anchor, saying whether it gives minute-level marks.
+c. INDEPENDENT RE-COMPUTATION: backtest/a15_check.py, written from this text only, imports nothing from
+   the a15 tools, reads the same stored files and reproduces the Stage 0 bound (per pair, per period),
+   the HLP figures and the shortfalls to 1e-6 relative; at Stage 1 also the headline numbers.
+d. PLAUSIBILITY, like with like: Stage 0, each pair's funding part (B_end - B_0) against the
+   interest-only anchor K_p x 10.95% x hours/8,760; gaps over a third are explained. Stage 1, on-capital
+   figures against 10.95% x L/(L+1) = 7.30% a year.
+g. RESOLUTION (Stage 1): the primary rerun on daily bars must give the same verdict as the hourly run.
+
+### 15h. Reference facts (confirmed against HL docs before Stage 1)
+- Funding per 8 h = premium + clamp(interest - premium, -0.05%, +0.05%), interest 0.01% per 8 h, paid
+  hourly at 1/8: 0.01% while the premium is in [-0.04%, +0.06%]; below the anchor once the premium is
+  under -0.04%; negative under -0.05%. The 11%-a-year anchor is not a floor.
+- candleSnapshot keeps only the latest 5,000 bars per interval: 1d train bars exist, 1h train bars do
+  not (Stage 1 hourly bars come from the Reservoir archive).
+
+### 15i. Practical
+Stage 0 tools: backtest/a15_data.py (downloads, cut, holdout assert), backtest/a15_stage0.py,
+backtest/a15_check.py. Data in backtest/data_local/a15/. a15_engine.py is not written until the
+operator says so. Estimates: funding about 220 requests (two paginations), under 5 min; candles, HLP
+and DefiLlama under 1 min; Stage 0 and checks under 1 min; memory under 300 MB. One process at a time;
+a killed job is not restarted without asking.
+
+### 15j. Settled on 2026-12-11
+By the operator: Q1-Q10 as in the draft v2; R1 replaced by the fixed start-of-window universe with no
+volume floor (15c); R2 approved: window from 2025-08-01 00:00 for every pair; R3 approved with the size
+statement corrected and the USD 10 stop margin (15e); primary metric m (15a).
+Filled in by the assistant, within those decisions: the hour counting (settlements in (start, end]),
+the candle-to-period rule, the per-period bound U_p(P) with the allowance on B at the period start, the
+HLP step-return formula and nearest-point rule, the b1 second pagination by calendar month, and the
+capacity floor K*_0.
