@@ -93,10 +93,10 @@ def hf(coin, start, end):
     while t < stop:
         j = post({"type": "fundingHistory", "coin": coin, "startTime": t, "endTime": stop})
         out += [(x["time"], float(x["fundingRate"])) for x in j]
+        time.sleep((20 + len(j) / 20) * 60 / 1150)       # API budget: 1,200 weight a minute, 20 + 1 per 20 rows a call
         if len(j) < 500:
             break
         t = j[-1]["time"] + 1
-        time.sleep(2.0)
     d = pd.DataFrame(out, columns=["ts", "rate"])
     d["ts"] = pd.to_datetime(d.ts, unit="ms", utc=True)
     assert d.empty or d.ts.max() < CUT
@@ -137,7 +137,7 @@ def main():
         done = {p.stem for p in (ROOT / "hf").glob("*.parquet")}
         for r in need.itertuples():
             if r.coin not in done:
-                print(*hf(r.coin, r.start, r.end), flush=True); time.sleep(2.0)
+                print(*hf(r.coin, r.start, r.end), flush=True)
 
 
 if __name__ == "__main__":
