@@ -2302,3 +2302,36 @@ Passing means only "eligible to be proposed for the holdout". Failing closes thi
 Top 5 and top 10; BTC+ETH only; the post-paper year; calendar years; each look-back alone; no costs or
 funding; USD 1,000 account with USD 10 minimum orders; the same with long/short.
 Multiplicity: one slot (15), one scored configuration.
+
+## Amendment 17 — 2026-12-30: feasibility of closed-hours HIP-3 stock and commodity perps
+
+The operator chose this study on 2026-12-30. Registered before any HIP-3 price was requested by this
+program. No orders, no account data, no money. Budget slot 16.
+
+### 17a. Prior knowledge and the holdout
+Known beforehand from public pages: over 1,736 stock-weekends (Apr 24 - Dec 18, 2026) the median gap between
+perp and Monday open was about 1.22% on Sunday 20:00 ET and 0.43% on Monday 09:00 ET; books are thin before
+reopening. The locked holdout covers the crypto perps of the earlier amendments and stays sealed: this
+amendment requests only HIP-3 coins (names with a deployer prefix) and no crypto perp, funding or candle.
+
+### 17b. Split
+All weekends available are ordered by date. DISCOVERY = the first 60%, CONFIRMATION = the last 40%, which is
+not summarised until 17d is decided on DISCOVERY.
+
+### 17c. Hypothesis (one)
+The perp's weekend move overshoots or undershoots the real open by a predictable share. For each stock and
+weekend: m = log(perp Sunday 20:00 ET / Friday 16:00 ET close), y = log(Monday official open / perp Sunday
+20:00 ET). Pooled regression y = a + b m, errors clustered by weekend. b < 0 is overshoot, b > 0 undershoot.
+Rule implied: at Sunday 20:00 ET trade sign(b x m) when |m| >= 1%, exit at the first perp price after the
+Monday 09:30 ET open. Exit uses the PERP price, not the stock's.
+Universe: HIP-3 perps on US-listed single stocks and ETFs with median daily perp volume >= USD 1M over the
+prior 30 days, measured at each Friday. Weekends spanning a split or an exchange holiday are dropped.
+
+### 17d. Stop rule (stage 1)
+Continue only if, on DISCOVERY, the rule's mean net return per weekend (equal weight across that weekend's
+trades) is > 0 with a one-sided 95% bound > 0 (bootstrap over weekends), after the actual all-in taker fee
+both ways, the measured spread both ways and funding. Where the historical spread is unavailable, use the
+median closed-hours spread sampled live, and stress at 3x. Fewer than 20 discovery weekends or fewer than 100
+trades = "not testable yet", which also stops the study except for data collection.
+If it passes: the same rule, unchanged, once on CONFIRMATION with the same criterion. Then paper trading.
+If it fails: closed; no other hours, thresholds or directions are tried on this data.
