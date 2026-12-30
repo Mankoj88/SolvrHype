@@ -2325,3 +2325,78 @@ python -m backtest.a15_check --selftest-b1 (PASS); the independent b1 recheck fi
   2026-12-11"). Any future hypothesis must come from outside evidence, not from further searching this
   train data, and needs a new pre-registered amendment.
 - The live bot was stopped by the operator on 11 December 2026.
+
+---
+
+## Amendment 16 — published Donchian trend ensemble: FAIL (2026-12-30)
+
+Registered in 29fbdb8 before any data or code; engine and gates committed before the real run. TRAIN only,
+holdout not read. Data: 441 symbols, 471,042 daily bars, 616,217 funding rows, 0 rows at/after 2026-04-01.
+The archive starts in 2020-01, so with the 365-day rule the window is 2021-02-01 .. 2026-03-31 (1,885 days,
+111 symbols ever a member). 1.8% of symbol-days have no funding record and count as zero.
+
+GATES: causality 0 mismatches in 150 cuts; scrambled future prices change no past return; zero state gives
+zero P&L and the accounting identity is asserted daily; null world (12 seeds) mean Sharpe -0.057, SE 0.134.
+
+RESULT (16e): net Sharpe +0.522, 3.7% a year, volatility 7.5%, max drawdown 14.0%.
+| condition | value | met |
+|---|---|---|
+| 1 one-sided 95% lower bound > 0 | -0.317 (P(Sharpe <= 0) = 0.158) | no |
+| 2 both halves > 0 | +0.068 / +0.916 | yes |
+| 3 stress costs and funding > 0 | +0.391 | yes |
+| 4 above the always-long timing control | +0.522 vs +0.328 | yes |
+VERDICT: FAIL. The hypothesis is closed under 16e; nothing is proposed for the holdout.
+
+INDEPENDENT CHECK: a second script written from 16d without importing the engine, rebalancing fully every
+day instead of using the 20% band, gives Sharpe +0.509; daily returns correlate 0.9997 with the engine's.
+
+REPORT ONLY:
+```
+window 2021-02-01 2026-03-31 1885 days; symbols 111 missing funding share 0.0177
+PRIMARY                           sharpe=+0.522 cagr=0.037 vol=0.075 mdd=0.140 gross=0.081 turn_yr=4.098 cost_yr=0.003 fund_yr=-0.013
+  bootstrap 5% / 50% / 95%: [-0.317  0.507  1.317]  P(Sharpe<=0) 0.1584
+half1                             sharpe=+0.068 cagr=0.002 vol=0.069 mdd=0.140
+half2                             sharpe=+0.916 cagr=0.073 vol=0.080 mdd=0.096
+stress 2x cost, 1.5x funding      sharpe=+0.391 cagr=0.027 vol=0.075 mdd=0.150 gross=0.081 turn_yr=4.099 cost_yr=0.007 fund_yr=-0.020
+timing control (always long)      sharpe=+0.328 cagr=0.045 vol=0.189 mdd=0.250 gross=0.259 turn_yr=1.899 cost_yr=0.002 fund_yr=-0.020
+PASS: {'c1': np.False_, 'c2': np.True_, 'c3': np.True_, 'c4': np.True_}
+--- report only
+after paper 2025-04..2026-03      sharpe=-0.323 cagr=-0.019 vol=0.056 mdd=0.068
+  control same period             sharpe=-0.372 cagr=-0.090 vol=0.201 mdd=0.250
+2021                              sharpe=+0.981 cagr=0.098 vol=0.100 mdd=0.071
+  control                         sharpe=+1.078 cagr=0.211 vol=0.195 mdd=0.132
+2022                              sharpe=-1.339 cagr=-0.044 vol=0.033 mdd=0.047
+  control                         sharpe=-1.054 cagr=-0.177 vol=0.171 mdd=0.187
+2023                              sharpe=+1.691 cagr=0.136 vol=0.077 mdd=0.078
+  control                         sharpe=+1.777 cagr=0.359 vol=0.182 mdd=0.137
+2024                              sharpe=+0.794 cagr=0.072 vol=0.093 mdd=0.090
+  control                         sharpe=+0.750 cagr=0.135 vol=0.193 mdd=0.183
+2025                              sharpe=-0.500 cagr=-0.032 vol=0.061 mdd=0.052
+  control                         sharpe=-0.383 cagr=-0.092 vol=0.199 mdd=0.173
+2026                              sharpe=-2.664 cagr=-0.069 vol=0.027 mdd=0.027
+  control                         sharpe=-1.723 cagr=-0.304 vol=0.199 mdd=0.145
+no cost, no funding               sharpe=+0.736 cagr=0.054 vol=0.075 mdd=0.126 gross=0.081 turn_yr=4.097 cost_yr=0.000 fund_yr=0.000
+look-back 5 alone                 sharpe=+0.327 cagr=0.028 vol=0.100 mdd=0.186 gross=0.111 turn_yr=17.721 cost_yr=0.014 fund_yr=-0.014
+look-back 10 alone                sharpe=+0.788 cagr=0.070 vol=0.091 mdd=0.124 gross=0.095 turn_yr=8.992 cost_yr=0.007 fund_yr=-0.014
+look-back 20 alone                sharpe=+0.822 cagr=0.071 vol=0.089 mdd=0.102 gross=0.084 turn_yr=4.765 cost_yr=0.004 fund_yr=-0.013
+look-back 30 alone                sharpe=+0.747 cagr=0.063 vol=0.086 mdd=0.108 gross=0.078 turn_yr=3.400 cost_yr=0.003 fund_yr=-0.013
+look-back 60 alone                sharpe=+0.430 cagr=0.035 vol=0.089 mdd=0.165 gross=0.080 turn_yr=2.164 cost_yr=0.002 fund_yr=-0.013
+look-back 90 alone                sharpe=+0.304 cagr=0.023 vol=0.086 mdd=0.216 gross=0.076 turn_yr=1.667 cost_yr=0.001 fund_yr=-0.013
+look-back 150 alone               sharpe=+0.268 cagr=0.020 vol=0.087 mdd=0.208 gross=0.074 turn_yr=1.266 cost_yr=0.001 fund_yr=-0.013
+look-back 250 alone               sharpe=+0.118 cagr=0.006 vol=0.075 mdd=0.183 gross=0.064 turn_yr=0.922 cost_yr=0.001 fund_yr=-0.012
+look-back 360 alone               sharpe=+0.326 cagr=0.021 vol=0.073 mdd=0.168 gross=0.063 turn_yr=0.770 cost_yr=0.001 fund_yr=-0.012
+long/short                        sharpe=+0.250 cagr=0.019 vol=0.090 mdd=0.149 gross=0.121 turn_yr=8.899 cost_yr=0.007 fund_yr=-0.012
+top 10                            sharpe=+0.484 cagr=0.037 vol=0.082 mdd=0.169 gross=0.097 turn_yr=4.488 cost_yr=0.004 fund_yr=-0.012
+  top 10, USD 1000, min order 10  sharpe=+0.398 cagr=0.031 vol=0.086 mdd=0.202 gross=0.096 turn_yr=2.196 cost_yr=0.002 fund_yr=-0.012
+top 5                             sharpe=+0.265 cagr=0.020 vol=0.091 mdd=0.199 gross=0.117 turn_yr=5.060 cost_yr=0.004 fund_yr=-0.018
+  top 5, USD 1000, min order 10   sharpe=+0.270 cagr=0.021 vol=0.091 mdd=0.200 gross=0.117 turn_yr=3.737 cost_yr=0.003 fund_yr=-0.018
+BTC+ETH                           sharpe=+0.455 cagr=0.049 vol=0.122 mdd=0.170 gross=0.180 turn_yr=6.713 cost_yr=0.004 fund_yr=-0.027
+  control BTC+ETH                 sharpe=+0.370 cagr=0.063 vol=0.245 mdd=0.374 gross=0.423 turn_yr=0.779 cost_yr=0.001 fund_yr=-0.041
+  BTC+ETH after paper             sharpe=+0.012 cagr=-0.004 vol=0.106 mdd=0.143
+  BTC+ETH USD 1000 min 10         sharpe=+0.455 cagr=0.049 vol=0.122 mdd=0.169 gross=0.180 turn_yr=6.671 cost_yr=0.004 fund_yr=-0.027
+top 20, USD 1000, min order 10    sharpe=+0.507 cagr=0.033 vol=0.069 mdd=0.121 gross=0.064 turn_yr=0.913 cost_yr=0.001 fund_yr=-0.012
+contribution top/bottom: {'LTCUSDT': -0.013, 'BCHUSDT': -0.009, 'CRVUSDT': -0.007, 'BNBUSDT': 0.026, 'ETCUSDT': 0.027, 'ADAUSDT': 0.036} positive share 0.45
+beta to control 0.31, alpha/yr 0.020, IR +0.43
+```
+Look-backs 10 to 30 alone read 0.75 to 0.82. That is a pick after the fact among nine and gives no status.
+Budget slot 15 used.
