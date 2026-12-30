@@ -2335,3 +2335,20 @@ median closed-hours spread sampled live, and stress at 3x. Fewer than 20 discove
 trades = "not testable yet", which also stops the study except for data collection.
 If it passes: the same rule, unchanged, once on CONFIRMATION with the same criterion. Then paper trading.
 If it fails: closed; no other hours, thresholds or directions are tried on this data.
+
+### 17e. Data note, 2026-12-30, before any price was looked at (only bar counts and current volumes were)
+- Hyperliquid serves the last 5,000 bars: 1h from 2026-06-04, 4h for the whole HIP-3 history. Weekends from
+  2026-06-05 use 1h bars, earlier ones 4h bars. On 4h bars: Friday price = 20:00 UTC bar open, entry = 00:00 UTC
+  Monday bar open (20:00 ET in summer time, 19:00 ET in winter time), exit = 16:00 UTC bar open. On 1h bars the
+  exit is the 10:00 ET bar open.
+- To keep a bid/ask bounce from creating false reversals, the signal uses the CLOSE of the bar that ends at the
+  entry time, and the entry is the OPEN of the next bar. A missing bar means no trade.
+- 17c is made precise: m = log(perp signal price / perp Friday 16:00 ET price), perp against itself, so that a
+  constant perp-stock basis or a split-adjusted stock series cannot create a move. y = log(exit / entry), both perp.
+- Stock data (Yahoo, daily) decides which names are US-listed (USD, equity or ETF), the trading days, and
+  that the name is the same instrument: median |log(perp Friday / stock Friday close)| < 3%, and a weekend with
+  a mismatch above 5% is dropped. Delisted perps are included where candles are still served.
+- Fee per side: 0.009% in growth mode, 0.09% otherwise (0.045% x 2 at deployer scale 1.0), today's flags.
+- Spread and depth are sampled live now for a USD 500 order. Weekday-night books are probably deeper than
+  Sunday-evening ones, so this flatters the rule. Coins without a sample get the median.
+- Funding is fetched only if the rule passes without it.
