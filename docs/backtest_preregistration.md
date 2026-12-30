@@ -2510,3 +2510,37 @@ MONEY: P&L on USD 1,000 > USD 132 a year. Break-even capital is reported.
 EDGE and MONEY: nominated for the single holdout run, if the operator approves. EDGE without MONEY: recorded as a real but
 small edge; the break-even capital goes to the operator. If both pass, F1 is the nominee. Budget slots 23-24.
 Gates: reordering future data must not change past decisions; an independent hand-recomputation of the P&L of F1.
+
+## Amendment 21 — 2026-12-30: three published books and their mix, executed on Hyperliquid
+
+Written before taker-volume data was downloaded and before any of these books was computed. TRAIN only; holdout sealed.
+Rule sets counted so far: 12 (A18: 3, A19: 3, A20: 2, A21: 4).
+
+### 21a. Sources (code read, not run) and contamination
+- T1: Glenn-So-JH/crypto-momentum-xmom. Rules committed before its 2025-26 test. Net Sharpe 1.54 (2020-24), 1.07 (2025-26, 90%
+  interval -0.14 to 2.26), 147 backtests in its ledger, deflated Sharpe 0.43. Its ledger shows most of the test result needs
+  the order-flow signal.
+- T2: adensvaz/sentinel-hyperliquid "champion". Net Sharpe 1.2-1.3 over 5.5 years, chosen by a sweep on that same data.
+- T3: Zusphamm/alpha-pure-vol3. Net Sharpe 1.44 (2021-23), 1.94 (2024+); one commit, no explanation of how it was chosen.
+These results reach into our holdout period, so I know that sign for T1 and T3. The authors saw most of our TRAIN too:
+only T1 on 2025-01..2026-03 is close to untouched. A pass is a replication with Hyperliquid costs, not new proof.
+### 21b. Rules (as published; where I depart, it is listed)
+Signals from Binance daily data at the close of day t. Universe in stage 1: Binance top 50 (A18). Stage 2: R3's universe.
+- T1 FOUR SLEEVES: trend = mean position in the 28/55/110-day close channel; carry = minus 14-day mean funding; flow = 14-day mean
+  taker-buy share of dollar volume; low vol = minus 60-day volatility. z-score each (clip 3), sum, z-score again, divide by 60-day
+  volatility, project out dollar and BTC beta (90 days), 5% per name, 15% volatility target (90-day replay, 30-day half-life),
+  gross <= 3. Move 2/15 of the gap a day; trade one full day after the signal.
+  Departure: our top 50 instead of their USD 25M/12.5M screen; no cap on share of volume (the account is USD 1,000).
+- T2 REGIME MOMENTUM: only if BTC > its 100-day mean: the 5 coins of the top 24 with the highest positive 30-day return, weights
+  proportional to it, 40% cap, 90 days listed; gross 1, scaled down to daily volatility 1.8% (21-day replay, floor 0.25).
+  Departure: no drawdown throttle, crash guard or stops; traded at the next open, not 14:00 UTC.
+- T3 VOLATILITY REVERSAL: mean of three normalised signals, each short: 20-day change of 30-day Parkinson volatility; 20-day
+  z-score of the 20-day volatility of return minus market mean (counted twice, as published). The 30% of the
+  universe with the largest |signal|, equal weight by sign, gross 1, daily. Departure: top 50 instead of top 100 by volume.
+- T4 MIX: half T1, half T2. No other weights are tried.
+### 21c. Pass rule: as A19 (19d), bars unchanged
+Stage 1 (Binance, 2020-10-01..2026-03-31): lower bound at 5%/12 = 0.42% > 0; both halves; stress (5 bps, one more day); without
+the best coin; 2024 on: all > 0. Stage 2 (USD 1,000 on Hyperliquid, USD 10 minimum orders, 2024-01-01..2026-03-31): net Sharpe
+>= 0.7; both halves > 0; P&L > USD 132 a year; stress > 0. A passer of both is nominated for the holdout, if the operator
+approves; order T4, T1, T2, T3. Gates: causality by truncation, and a null world with returns shuffled among coins.
+Budget slots 25-28.
