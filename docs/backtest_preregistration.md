@@ -2435,3 +2435,9 @@ costs within 2 SE of 0, and a second implementation for whatever passes. Budget 
   +0.054 (SE 0.105), -0.066 (0.086), +0.007 (0.152).
 - S3 retains no indicator (elastic net keeps nothing) on about half of the days; it is flat then.
 - H universe: median 30-day volume >= USD 250k, from 2024-01-01 (25 names or more from there on).
+
+### 18i. Stage 2 details fixed 2026-12-30, before any Hyperliquid return was computed
+Half spreads measured live (6 rounds, 50 most traded perps): 0.54 bps for ranks 1-10, 1.67 bps for the rest; these are
+the slippage of stage 2. The USD 1,000 account is ONE book that each day trades to the mean of the last 7 (S1) or 3 (S2)
+daily target sets, which is what the averaged weekday books hold; orders under USD 10 are skipped, full closes are not.
+S2's warm-up on H leaves at least 20 names from about 2024-03-01. PAXG-like coins on A12's exclusion list are left out.
