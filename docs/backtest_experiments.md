@@ -2431,3 +2431,282 @@ and ETH are also US ETF tickers. Their HIP-3 candles after 2026-04-01 were downl
 4h for BTC and ETH) against 17a. The code compared BTC's and ETH's Friday prices with the ETF closes and dropped
 both; no price, return or statistic of theirs was printed or used. The files were deleted. No standard crypto
 perp was requested. Budget slot 16 used.
+
+---
+
+## Amendment 18 — three published market-neutral portfolios: stage 1 (2026-12-30)
+
+Registered in 5f717a4 before any data; engine and gates committed in b6573d5 before any real return. TRAIN only,
+holdout not read. 668 Binance contracts including delisted ones.
+
+| rule set | net Sharpe | 1.67% lower bound | halves | stress | without best coin | 2024-01..2026-03 | stage 1 |
+|---|---|---|---|---|---|---|---|
+| S1 carry + momentum ensemble | +1.498 | +0.601 | +1.59 / +1.41 | +1.33 | +1.35 | +1.35 | **PASS** |
+| S2 funding z-score, 3 days | +1.334 | +0.376 | +1.74 / +0.75 | +0.76 | +1.20 | +0.69 | **PASS** |
+| S3 CTREND (28 technical indicators) | -0.026 | -1.127 | -0.47 / +0.17 | -0.15 | -0.12 | +0.05 | **FAIL**, closed |
+
+These are the first passes of the program under a multiplicity-adjusted rule. INDEPENDENT CHECK (a18_check.py, no
+shared code): S1 +1.501, daily correlation 0.9997; S2 +1.320, correlation 0.9948.
+
+HOW MUCH THIS PROVES. It is a replication on the same exchange and mostly the same years the authors used (S1's author
+reports 1.42), so it shows that the published numbers are real arithmetic, not that they will continue. The author's
+own later months, 2026-04..2026-11, add up to about +1% with -12.9% in November. In S1 about half of the profit is
+funding collected (69% a year in 2026 Q1), which pays for short positions in coins that can squeeze; the test has no
+intraday liquidation. S2 lost 10% in 2024 and pays about 10.6% a year in costs (turnover 166x), so it depends on cheap execution.
+
+```
+===== s1 2020-08-01 2026-03-31 2069 days
+PRIMARY                           sharpe=+1.498 ann=+0.283 vol=+0.189 mdd=+0.207 price=+0.162 fund=+0.143 cost=-0.022 turn=+35.279
+  boot 1.67% / 5% / 50% : 0.601 0.788 1.480  P(<=0) 0.0002
+half1                             sharpe=+1.589 ann=+0.298 vol=+0.187 mdd=+0.125
+half2                             sharpe=+1.407 ann=+0.267 vol=+0.190 mdd=+0.207 price=+0.104 fund=+0.186 cost=-0.022 turn=+34.572
+STRESS slip 5bp + 1 day late      sharpe=+1.331 ann=+0.249 vol=+0.187 mdd=+0.185 price=+0.149 fund=+0.135 cost=-0.035 turn=+35.321
+without THETAUSDT (+0.17)         sharpe=+1.345 ann=+0.253 vol=+0.188 mdd=+0.207
+2024-01..2026-03                  sharpe=+1.349 ann=+0.269 vol=+0.199 mdd=+0.207 price=+0.116 fund=+0.174 cost=-0.022 turn=+34.396
+CONDITIONS [True, True, True, True, True] STAGE 1: PASS
+--- report only
+2020                              sharpe=+2.792 ann=+0.646 vol=+0.231 mdd=+0.106 price=+0.497 fund=+0.171 cost=-0.022 turn=+35.478
+2021                              sharpe=+2.152 ann=+0.505 vol=+0.235 mdd=+0.117 price=+0.421 fund=+0.109 cost=-0.024 turn=+38.591
+2022                              sharpe=+0.072 ann=+0.009 vol=+0.130 mdd=+0.125 price=-0.042 fund=+0.073 cost=-0.021 turn=+33.916
+2023                              sharpe=+1.576 ann=+0.212 vol=+0.134 mdd=+0.076 price=+0.070 fund=+0.164 cost=-0.022 turn=+35.231
+2024                              sharpe=+1.570 ann=+0.271 vol=+0.173 mdd=+0.143 price=+0.230 fund=+0.063 cost=-0.022 turn=+34.829
+2025                              sharpe=+0.773 ann=+0.155 vol=+0.201 mdd=+0.207 price=+0.018 fund=+0.158 cost=-0.022 turn=+34.183
+2026                              sharpe=+2.580 ann=+0.719 vol=+0.279 mdd=+0.085 price=+0.048 fund=+0.692 cost=-0.021 turn=+33.502
+weekday/phase Sharpes [1.45, 1.68, 1.51, 1.23, 1.41, 1.1, 1.38]
+worst / best coins {'XLMUSDT': -0.08, 'MYXUSDT': -0.07, 'SXPUSDT': -0.05, 'ONTUSDT': -0.05} {'TRBUSDT': 0.13, 'RIVERUSDT': 0.15, 'SOLUSDT': 0.16, 'THETAUSDT': 0.17}
+worst intraday mark (all coins at their adverse extreme) -0.271
+worst day -0.058, worst 30 days -0.108
+beta to BTC -0.040
+  only carry_7                    sharpe=+1.180 ann=+0.285 vol=+0.242 mdd=+0.480 price=+0.102 fund=+0.218 cost=-0.035 turn=+54.652
+  only mom_7                      sharpe=+0.150 ann=+0.038 vol=+0.250 mdd=+0.503 price=+0.051 fund=+0.039 cost=-0.053 turn=+83.615
+  only carry_14                   sharpe=+1.329 ann=+0.340 vol=+0.255 mdd=+0.496 price=+0.144 fund=+0.222 cost=-0.026 turn=+41.432
+  only mom_14                     sharpe=+0.872 ann=+0.259 vol=+0.297 mdd=+0.285 price=+0.245 fund=+0.055 cost=-0.041 turn=+65.088
+  only carry_30                   sharpe=+1.402 ann=+0.369 vol=+0.263 mdd=+0.393 price=+0.171 fund=+0.218 cost=-0.020 turn=+31.628
+  only mom_30                     sharpe=+0.816 ann=+0.249 vol=+0.306 mdd=+0.251 price=+0.193 fund=+0.088 cost=-0.031 turn=+48.812
+  only combo_14                   sharpe=+1.447 ann=+0.364 vol=+0.252 mdd=+0.221 price=+0.239 fund=+0.161 cost=-0.036 turn=+57.132
+
+===== s2 2020-06-17 2026-03-31 2114 days
+PRIMARY                           sharpe=+1.334 ann=+0.301 vol=+0.226 mdd=+0.294 price=+0.225 fund=+0.183 cost=-0.106 turn=+166.494
+  boot 1.67% / 5% / 50% : 0.376 0.574 1.332  P(<=0) 0.0012
+half1                             sharpe=+1.743 ann=+0.486 vol=+0.279 mdd=+0.203
+half2                             sharpe=+0.750 ann=+0.116 vol=+0.155 mdd=+0.258 price=+0.015 fund=+0.210 cost=-0.109 turn=+168.292
+STRESS slip 5bp + 1 day late      sharpe=+0.756 ann=+0.180 vol=+0.238 mdd=+0.490 price=+0.208 fund=+0.139 cost=-0.167 turn=+166.653
+without ETCUSDT (+0.18)           sharpe=+1.195 ann=+0.271 vol=+0.227 mdd=+0.292
+2024-01..2026-03                  sharpe=+0.690 ann=+0.112 vol=+0.163 mdd=+0.258 price=-0.003 fund=+0.223 cost=-0.108 turn=+167.140
+CONDITIONS [True, True, True, True, True] STAGE 1: PASS
+--- report only
+2020                              sharpe=+3.907 ann=+1.260 vol=+0.322 mdd=+0.150 price=+1.100 fund=+0.258 cost=-0.098 turn=+159.041
+2021                              sharpe=+1.988 ann=+0.613 vol=+0.308 mdd=+0.154 price=+0.553 fund=+0.164 cost=-0.104 turn=+164.660
+2022                              sharpe=+0.683 ann=+0.177 vol=+0.260 mdd=+0.147 price=+0.161 fund=+0.124 cost=-0.108 turn=+168.147
+2023                              sharpe=+0.150 ann=+0.019 vol=+0.125 mdd=+0.135 price=-0.001 fund=+0.128 cost=-0.108 turn=+169.265
+2024                              sharpe=-0.826 ann=-0.100 vol=+0.121 mdd=+0.170 price=-0.070 fund=+0.073 cost=-0.104 turn=+160.753
+2025                              sharpe=+1.346 ann=+0.259 vol=+0.193 mdd=+0.124 price=+0.086 fund=+0.285 cost=-0.111 turn=+172.044
+2026                              sharpe=+2.179 ann=+0.380 vol=+0.174 mdd=+0.065 price=-0.089 fund=+0.581 cost=-0.112 turn=+173.231
+weekday/phase Sharpes [0.89, 1.35, 1.04]
+worst / best coins {'XRPUSDT': -0.18, 'ONTUSDT': -0.1, 'XLMUSDT': -0.07, 'RSRUSDT': -0.07} {'BNBUSDT': 0.13, 'AVAXUSDT': 0.13, 'ALPACAUSDT': 0.14, 'ETCUSDT': 0.18}
+worst intraday mark (all coins at their adverse extreme) -0.357
+worst day -0.080, worst 30 days -0.139
+beta to BTC -0.008
+
+===== s3 2022-07-24 2026-03-31 1347 days
+PRIMARY                           sharpe=-0.026 ann=-0.004 vol=+0.139 mdd=+0.281 price=+0.023 fund=-0.003 cost=-0.024 turn=+37.891
+  boot 1.67% / 5% / 50% : -1.127 -0.923 0.019  P(<=0) 0.4892
+half1                             sharpe=-0.467 ann=-0.037 vol=+0.079 mdd=+0.111
+half2                             sharpe=+0.165 ann=+0.030 vol=+0.181 mdd=+0.281 price=+0.067 fund=-0.013 cost=-0.025 turn=+39.269
+STRESS slip 5bp + 1 day late      sharpe=-0.151 ann=-0.025 vol=+0.168 mdd=+0.361 price=+0.043 fund=-0.031 cost=-0.038 turn=+37.851
+without XRPUSDT (+0.05)           sharpe=-0.119 ann=-0.017 vol=+0.140 mdd=+0.281
+2024-01..2026-03                  sharpe=+0.053 ann=+0.009 vol=+0.171 mdd=+0.281 price=+0.046 fund=-0.010 cost=-0.027 turn=+42.502
+CONDITIONS [False, False, False, False, True] STAGE 1: FAIL
+--- report only
+2022                              sharpe=+0.174 ann=+0.017 vol=+0.100 mdd=+0.059 price=+0.050 fund=-0.007 cost=-0.026 turn=+41.134
+2023                              sharpe=-0.945 ann=-0.041 vol=+0.044 mdd=+0.072 price=-0.040 fund=+0.015 cost=-0.016 turn=+26.090
+2024                              sharpe=-0.141 ann=-0.016 vol=+0.112 mdd=+0.116 price=+0.010 fund=+0.011 cost=-0.036 turn=+57.839
+2025                              sharpe=+0.283 ann=+0.064 vol=+0.226 mdd=+0.281 price=+0.113 fund=-0.029 cost=-0.020 turn=+32.111
+2026                              sharpe=-1.305 ann=-0.112 vol=+0.086 mdd=+0.073 price=-0.080 fund=-0.018 cost=-0.014 turn=+22.268
+weekday/phase Sharpes [0.46, 0.56, -0.6, -0.01, -0.94, 0.84, 1.21]
+worst / best coins {'MYXUSDT': -0.31, 'SUIUSDT': -0.04, 'ETHUSDT': -0.03, 'TAOUSDT': -0.03} {'FARTCOINUSDT': 0.03, 'AIAUSDT': 0.03, 'ENAUSDT': 0.04, 'XRPUSDT': 0.05}
+worst intraday mark (all coins at their adverse extreme) -0.655
+worst day -0.157, worst 30 days -0.305
+beta to BTC -0.014
+
+```
+Budget slots 17-19 used.
+
+### Amendment 18, stage 2: Hyperliquid (2026-12-30)
+
+1,514,966 hourly funding rows, 162 coins. S2 FAILS (net Sharpe -0.54, -13% a year, correlation with Binance 0.03): closed.
+S1 meets the three registered conditions (+0.456; USD 1,000 account +0.028; correlation 0.64), but the letter of that rule
+was too weak: the USD 1,000 account made 0.4% a year, USD 4, against USD 132 of VPS, with a 31% drawdown. S1 as registered is
+therefore NOT recommended for real money and not proposed for the holdout. That is stated here although the rule says PASS.
+
+DIAGNOSTICS (a18_diag.py, after the fact, nothing selected), 2024-01..2026-03, net Sharpe:
+Binance own universe +1.35; Binance restricted to coins Hyperliquid listed at the time +1.10; Hyperliquid prices with the
+signal taken from BINANCE funding +0.79; Hyperliquid as registered +0.46. On the same coin and day Hyperliquid funding is
+0.029% a day on average against 0.005% on Binance. Shorting what is expensive on Hyperliquid collected 19 to 20% a year of
+funding and lost 14 to 39% on price. Of Binance's advantage, part is coins that Hyperliquid does not list.
+```
+members without funding record: 0.0000
+===== s1 Hyperliquid 2024-01-01 2026-03-31 821 days; slip bp [0.54 1.67]
+PRIMARY                           sharpe=+0.456 ann=+0.070 vol=+0.153 mdd=+0.296 price=-0.004 fund=+0.093 cost=-0.020 turn=+33.163  boot 5% -0.99 P(<=0) 0.314
+Binance, same days                sharpe=+1.349 ann=+0.269 vol=+0.199 mdd=+0.207  correlation 0.642
+one account USD 1000, min order 10sharpe=+0.028 ann=+0.004 vol=+0.150 mdd=+0.306 price=-0.072 fund=+0.089 cost=-0.012 turn=+20.663  worst intraday -0.184
+one account USD 1000, min order 0 sharpe=+0.373 ann=+0.056 vol=+0.151 mdd=+0.284 price=-0.018 fund=+0.096 cost=-0.022 turn=+36.293  worst intraday -0.200
+one account USD 300, min order 10 sharpe=+0.412 ann=+0.052 vol=+0.126 mdd=+0.139 price=-0.004 fund=+0.060 cost=-0.004 turn=+6.793  worst intraday -0.115
+CONDITIONS [True, True, True] STAGE 2: PASS
+--- report only
+stress slip 5bp + 1 day late      sharpe=+0.285 ann=+0.043 vol=+0.152 mdd=+0.304 price=-0.015 fund=+0.090 cost=-0.032 turn=+33.130
+USD 1000 2024 Q1                  sharpe=-1.565 ann=-0.241 vol=+0.154 mdd=+0.114
+USD 1000 2024 Q2                  sharpe=-5.098 ann=-0.520 vol=+0.102 mdd=+0.124
+USD 1000 2024 Q3                  sharpe=-4.046 ann=-0.470 vol=+0.116 mdd=+0.137
+USD 1000 2024 Q4                  sharpe=+4.203 ann=+0.680 vol=+0.162 mdd=+0.033
+USD 1000 2025 Q1                  sharpe=+2.677 ann=+0.594 vol=+0.222 mdd=+0.074
+USD 1000 2025 Q2                  sharpe=-0.175 ann=-0.024 vol=+0.136 mdd=+0.096
+USD 1000 2025 Q3                  sharpe=+1.421 ann=+0.189 vol=+0.133 mdd=+0.069
+USD 1000 2025 Q4                  sharpe=-0.355 ann=-0.051 vol=+0.144 mdd=+0.059
+USD 1000 2026 Q1                  sharpe=-0.804 ann=-0.119 vol=+0.148 mdd=+0.058
+USD 1000: P&L per year before VPS 4, after USD 132 of VPS -128
+worst / best coins {'WIF': -0.07, 'kBONK': -0.07, 'APT': -0.06, 'kPEPE': -0.04} {'ARB': 0.05, 'PENGU': 0.05, 'GOAT': 0.06, 'SUI': 0.07}
+worst day -0.028, worst 30 days -0.116
+
+===== s2 Hyperliquid 2024-03-02 2026-03-31 760 days; slip bp [0.54 1.67]
+PRIMARY                           sharpe=-0.543 ann=-0.134 vol=+0.247 mdd=+0.380 price=-0.135 fund=+0.088 cost=-0.087 turn=+148.584  boot 5% -1.39 P(<=0) 0.839
+Binance, same days                sharpe=+0.871 ann=+0.144 vol=+0.165 mdd=+0.258  correlation 0.033
+one account USD 1000, min order 10sharpe=-0.533 ann=-0.130 vol=+0.245 mdd=+0.380 price=-0.132 fund=+0.088 cost=-0.087 turn=+148.309  worst intraday -0.390
+one account USD 1000, min order 0 sharpe=-0.535 ann=-0.130 vol=+0.243 mdd=+0.383 price=-0.130 fund=+0.088 cost=-0.089 turn=+152.540  worst intraday -0.394
+one account USD 300, min order 10 sharpe=-0.500 ann=-0.123 vol=+0.247 mdd=+0.384 price=-0.127 fund=+0.085 cost=-0.081 turn=+138.457  worst intraday -0.291
+CONDITIONS [False, False, False] STAGE 2: FAIL
+--- report only
+stress slip 5bp + 1 day late      sharpe=-0.351 ann=-0.085 vol=+0.242 mdd=+0.354 price=-0.006 fund=+0.062 cost=-0.141 turn=+148.325
+USD 1000 2024 Q1                  sharpe=+0.508 ann=+0.241 vol=+0.474 mdd=+0.084
+USD 1000 2024 Q2                  sharpe=+1.297 ann=+0.293 vol=+0.226 mdd=+0.075
+USD 1000 2024 Q3                  sharpe=-1.230 ann=-0.106 vol=+0.086 mdd=+0.056
+USD 1000 2024 Q4                  sharpe=-0.768 ann=-0.187 vol=+0.244 mdd=+0.149
+USD 1000 2025 Q1                  sharpe=-2.706 ann=-0.801 vol=+0.296 mdd=+0.255
+USD 1000 2025 Q2                  sharpe=-0.308 ann=-0.098 vol=+0.318 mdd=+0.110
+USD 1000 2025 Q3                  sharpe=+0.105 ann=+0.024 vol=+0.225 mdd=+0.090
+USD 1000 2025 Q4                  sharpe=-1.053 ann=-0.221 vol=+0.209 mdd=+0.073
+USD 1000 2026 Q1                  sharpe=-0.447 ann=-0.076 vol=+0.171 mdd=+0.092
+USD 1000: P&L per year before VPS -130, after USD 132 of VPS -262
+worst / best coins {'kBONK': -0.16, 'XRP': -0.15, 'POPCAT': -0.15, 'AAVE': -0.1} {'TRUMP': 0.08, 'ONDO': 0.09, 'PENGU': 0.11, 'FTM': 0.12}
+worst day -0.066, worst 30 days -0.184
+```
+
+### Amendment 19 (2026-12-30): R1, R2 and R3 all FAIL stage 2. No nominee, holdout stays sealed.
+
+Stage 1 (Binance, 2021-12..2026-03): R1 retail +1.22 and R2 blend +1.40 PASS all five conditions; R3's long history is S1.
+Stage 2 (USD 1,000 on Hyperliquid, 2024-01..2026-03): R1 -0.38; R2 +0.36; R3 +0.71 but its second half is -0.58 and it makes
+USD 113 a year against USD 132 of VPS. R3 misses two of four conditions and its P(Sharpe <= 0) is 0.19. Not proposed.
+Gates: causality 0 of 12 cuts, null world mean Sharpe 0.03 (SE 0.14), 48 to 50 members with the ratio every day.
+
+DIAGNOSTICS (a19_check.py, after the result, nothing selected). All 41,050 universe coin-days map to a Hyperliquid
+contract and daily returns agree (120 pairs, median correlation 0.9997, lowest 0.980), so this is not a mapping fault.
+On BINANCE prices, restricted to coins Hyperliquid lists, R1 falls from +0.87 to -0.31 and S1 from +1.35 to +1.10.
+R1's edge came from coins Hyperliquid does not list. S1's loss is partly universe, partly the small account.
+```
+===== R1 retail 2021-12-06 2026-03-31 1577
+PRIMARY                           sharpe=+1.218 ann=+0.306 vol=+0.251 mdd=+0.281 price=+0.190 fund=+0.139 cost=-0.024 turn=+37.481
+  boot 0.83% 0.082 5% 0.430 P(<=0) 0.0049
+half1                             sharpe=+1.701 ann=+0.378 vol=+0.222 mdd=+0.136
+half2                             sharpe=+0.844 ann=+0.234 vol=+0.277 mdd=+0.281
+STRESS                            sharpe=+1.172 ann=+0.291 vol=+0.248 mdd=+0.285
+without MYXUSDT                   sharpe=+1.045 ann=+0.246 vol=+0.235 mdd=+0.306
+2024-01..2026-03                  sharpe=+0.910 ann=+0.250 vol=+0.275 mdd=+0.281
+CONDITIONS [True, True, True, True, True] STAGE 1: PASS
+  2021                            sharpe=+1.955 ann=+0.357 vol=+0.182 mdd=+0.045 price=+0.379 fund=+0.005 cost=-0.027 turn=+43.701
+  2022                            sharpe=+1.390 ann=+0.322 vol=+0.232 mdd=+0.136 price=+0.322 fund=+0.024 cost=-0.024 turn=+37.917
+  2023                            sharpe=+1.916 ann=+0.409 vol=+0.214 mdd=+0.100 price=+0.274 fund=+0.160 cost=-0.025 turn=+39.393
+  2024                            sharpe=-0.106 ann=-0.024 vol=+0.232 mdd=+0.270 price=-0.019 fund=+0.019 cost=-0.025 turn=+39.788
+  2025                            sharpe=+0.914 ann=+0.262 vol=+0.286 mdd=+0.281 price=+0.102 fund=+0.181 cost=-0.021 turn=+33.261
+  2026                            sharpe=+3.542 ann=+1.323 vol=+0.374 mdd=+0.130 price=+0.462 fund=+0.882 cost=-0.021 turn=+33.888
+===== R2 blend 2021-12-06 2026-03-31 1577
+PRIMARY                           sharpe=+1.404 ann=+0.247 vol=+0.176 mdd=+0.172 price=+0.124 fund=+0.143 cost=-0.020 turn=+32.064
+  boot 0.83% 0.266 5% 0.621 P(<=0) 0.0014
+half1                             sharpe=+1.502 ann=+0.239 vol=+0.159 mdd=+0.092
+half2                             sharpe=+1.333 ann=+0.255 vol=+0.191 mdd=+0.172
+STRESS                            sharpe=+1.354 ann=+0.235 vol=+0.173 mdd=+0.166
+without RIVERUSDT                 sharpe=+1.200 ann=+0.207 vol=+0.172 mdd=+0.172
+2024-01..2026-03                  sharpe=+1.383 ann=+0.263 vol=+0.190 mdd=+0.172
+CONDITIONS [True, True, True, True, True] STAGE 1: PASS
+  2021                            sharpe=-0.441 ann=-0.062 vol=+0.141 mdd=+0.051 price=-0.069 fund=+0.030 cost=-0.023 turn=+37.125
+  2022                            sharpe=+1.025 ann=+0.169 vol=+0.164 mdd=+0.092 price=+0.141 fund=+0.048 cost=-0.021 turn=+32.589
+  2023                            sharpe=+2.010 ann=+0.311 vol=+0.155 mdd=+0.065 price=+0.171 fund=+0.162 cost=-0.022 turn=+34.391
+  2024                            sharpe=+0.764 ann=+0.128 vol=+0.167 mdd=+0.145 price=+0.107 fund=+0.041 cost=-0.021 turn=+33.555
+  2025                            sharpe=+1.208 ann=+0.211 vol=+0.175 mdd=+0.172 price=+0.059 fund=+0.169 cost=-0.018 turn=+28.465
+  2026                            sharpe=+3.370 ann=+1.025 vol=+0.304 mdd=+0.100 price=+0.254 fund=+0.789 cost=-0.017 turn=+27.563
+S1 same days                      sharpe=+1.074 ann=+0.183 vol=+0.170 mdd=+0.207  corr with R1 0.37
+R3 long history = S1: 0.83% bound 0.461
+
+names in universe per day, min/median 50 50
+===== R1 retail USD 1000 on Hyperliquid
+PRIMARY                           sharpe=-0.380 ann=-0.076 vol=+0.200 mdd=+0.359 price=-0.070 fund=+0.011 cost=-0.017 turn=+28.881  boot 5% -1.48 P(<=0) 0.693
+half1                             sharpe=-0.319 ann=-0.071 vol=+0.222 mdd=+0.359
+half2                             sharpe=-0.462 ann=-0.081 vol=+0.176 mdd=+0.195
+STRESS                            sharpe=-0.250 ann=-0.050 vol=+0.198 mdd=+0.324 price=-0.034 fund=+0.012 cost=-0.028 turn=+29.285
+CONDITIONS [False, False, False, False] STAGE 2: FAIL  USD/yr -76, after VPS -208
+  no minimum order                sharpe=-0.223 ann=-0.045 vol=+0.201 mdd=+0.316
+  2024Q1 -0.044  2024Q2 -0.099  2024Q3 +0.033  2024Q4 -0.104  2025Q1 +0.143  2025Q2 -0.027  2025Q3 -0.102  2025Q4 +0.033  2026Q1 -0.004
+  worst day -0.057 worst 30d -0.231 worst intraday -0.309 {'kSHIB': -0.07, 'kBONK': -0.06, 'GALA': -0.06} {'ETH': 0.05, 'FARTCOIN': 0.06, 'SUI': 0.09}
+===== R2 blend USD 1000 on Hyperliquid
+PRIMARY                           sharpe=+0.361 ann=+0.050 vol=+0.140 mdd=+0.171 price=+0.033 fund=+0.028 cost=-0.011 turn=+18.661  boot 5% -0.77 P(<=0) 0.310
+half1                             sharpe=+0.833 ann=+0.132 vol=+0.159 mdd=+0.171
+half2                             sharpe=-0.265 ann=-0.031 vol=+0.118 mdd=+0.098
+STRESS                            sharpe=+0.199 ann=+0.028 vol=+0.141 mdd=+0.203 price=+0.018 fund=+0.027 cost=-0.018 turn=+18.666
+CONDITIONS [False, False, False, True] STAGE 2: FAIL  USD/yr 50, after VPS -82
+  no minimum order                sharpe=+0.377 ann=+0.054 vol=+0.143 mdd=+0.164
+  2024Q1 -0.013  2024Q2 -0.076  2024Q3 +0.033  2024Q4 +0.042  2025Q1 +0.171  2025Q2 -0.029  2025Q3 -0.030  2025Q4 +0.029  2026Q1 -0.015
+  worst day -0.031 worst 30d -0.149 worst intraday -0.187 {'kBONK': -0.05, 'kSHIB': -0.04, 'EIGEN': -0.03} {'FARTCOIN': 0.04, 'GOAT': 0.06, 'SUI': 0.07}
+===== R3 transfer USD 1000 on Hyperliquid
+PRIMARY                           sharpe=+0.707 ann=+0.113 vol=+0.160 mdd=+0.151 price=+0.077 fund=+0.050 cost=-0.014 turn=+23.450  boot 5% -0.50 P(<=0) 0.188
+half1                             sharpe=+1.783 ann=+0.310 vol=+0.174 mdd=+0.143
+half2                             sharpe=-0.575 ann=-0.083 vol=+0.144 mdd=+0.151
+STRESS                            sharpe=+0.719 ann=+0.114 vol=+0.158 mdd=+0.166 price=+0.088 fund=+0.048 cost=-0.022 turn=+23.173
+CONDITIONS [True, False, False, True] STAGE 2: FAIL  USD/yr 113, after VPS -19
+  no minimum order                sharpe=+0.892 ann=+0.145 vol=+0.163 mdd=+0.151
+  2024Q1 +0.028  2024Q2 -0.072  2024Q3 -0.004  2024Q4 +0.173  2025Q1 +0.201  2025Q2 -0.036  2025Q3 +0.041  2025Q4 -0.004  2026Q1 -0.071
+  worst day -0.034 worst 30d -0.082 worst intraday -0.178 {'APT': -0.05, 'TURBO': -0.04, 'kBONK': -0.03} {'SUI': 0.05, 'WIF': 0.06, 'GOAT': 0.06}
+             R1 retail  R2 blend  R3 transfer
+R1 retail         1.00      0.83         0.23
+R2 blend          0.83      1.00         0.69
+R3 transfer       0.23      0.69         1.00
+```
+
+### Amendment 20 (2026-12-30): F2 passes EDGE, fails MONEY. F1 fails EDGE on one liquidation. No nominee, holdout sealed.
+
+F2 (always short Hyperliquid, long Binance, 10 largest coins): net Sharpe +3.82, 0.63% lower bound +1.43, both halves and the
+last 12 months positive, stress +3.56, no liquidation. This is the first rule in this file to clear its edge conditions with
+Hyperliquid execution. It is SMALL and SHRINKING: 5.5% a year on USD 1,000 (USD 55), 2.7% over the last 12 months, 0.2% in 2026Q1,
+against USD 132 of VPS. Break-even USD 2,402 at the full-period rate, about USD 4,900 at the last-12-month rate.
+F1 (selective): 9.8% a year, 4.7% in the last 12 months, but the Binance account is liquidated once: on 2025-10-10 its longs
+could have lost 73% of total equity at that day's lows, taken all at once. F2 could have lost 57% the same day.
+Not modelled: auto-deleveraging, exchange failure, withdrawal delays, minimum lot sizes. A Sharpe near 4 measures daily noise and
+says nothing about those risks.
+
+INDEPENDENT CHECK (a20_check.py, raw files, no engine; fixed USD 100 legs, no trims or transfers), USD a year:
+F1 fund 183.9, basis 1.2, cost -24.9; F2 fund 121.8, basis 0.2, cost -3.4; coins positive 71 of 90 and 22 of 25.
+Same sign and source of profit. The simulator earns less because it trims legs that grow, and pays USD 2 per transfer
+(23 and 34 transfers), which weighs heavily on USD 1,000.
+```
+causality mismatches 0 of 12
+===== F1 pairs held 10.0 gross per leg 0.92 moves 34 leg changes 475
+PRIMARY                           sharpe=+6.362 ann=+0.098 vol=+0.015 mdd=+0.005 basis +0.001 fund +0.147 cost -0.050
+  boot 0.63% 3.73 5% 4.50 P(<=0) 0.0000
+half1                             sharpe=+9.170 ann=+0.153 vol=+0.017 mdd=+0.004
+half2                             sharpe=+3.209 ann=+0.043 vol=+0.013 mdd=+0.005
+last 12 months                    sharpe=+3.468 ann=+0.047 vol=+0.014 mdd=+0.005
+STRESS                            sharpe=+4.751 ann=+0.075 vol=+0.016 mdd=+0.008
+EDGE [True, True, True, True, False] FAIL  MONEY USD/yr 98 FAIL, liquidations 1 (stress 1)
+  break-even capital USD 1351
+  quarters {20241: 0.089, 20242: 0.019, 20243: 0.011, 20244: 0.047, 20251: 0.006, 20252: 0.017, 20253: 0.019, 20254: 0.004, 20261: 0.006}
+  worst day -0.0052; coins {'OPUSDT': -1.0, 'DOTUSDT': -0.7, 'IPUSDT': -0.7, 'MERLUSDT': -0.6} {'DOGEUSDT': 17.0, 'SEIUSDT': 17.6, 'FTMUSDT': 18.2, '1000PEPEUSDT': 28.4}
+===== F2 pairs held 10.0 gross per leg 0.79 moves 23 leg changes 72
+PRIMARY                           sharpe=+3.822 ann=+0.055 vol=+0.014 mdd=+0.012 basis +0.000 fund +0.077 cost -0.022
+  boot 0.63% 1.43 5% 2.12 P(<=0) 0.0000
+half1                             sharpe=+7.295 ann=+0.088 vol=+0.012 mdd=+0.003
+half2                             sharpe=+1.379 ann=+0.022 vol=+0.016 mdd=+0.012
+last 12 months                    sharpe=+1.605 ann=+0.027 vol=+0.017 mdd=+0.012
+STRESS                            sharpe=+3.562 ann=+0.052 vol=+0.014 mdd=+0.012
+EDGE [True, True, True, True, True] PASS  MONEY USD/yr 55 FAIL, liquidations 0 (stress 0)
+  break-even capital USD 2402
+  quarters {20241: 0.039, 20242: 0.019, 20243: 0.003, 20244: 0.032, 20251: 0.003, 20252: 0.007, 20253: 0.014, 20254: 0.005, 20261: 0.002}
+  worst day -0.0113; coins {'PUMPUSDT#1': -0.3, 'XPLUSDT': -0.1, 'ADAUSDT': -0.0, '0GUSDT': 0.0} {'DOGEUSDT': 17.0, 'SOLUSDT': 19.8, 'BTCUSDT': 20.7, '1000PEPEUSDT': 21.5}
+```

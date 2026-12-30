@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Solvira paper portfolio run (00:10 UTC = 07:10 WIB)
+
+[Timer]
+OnCalendar=*-*-* 00:10:00 UTC
+# A run missed while the VPS was down fires at next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -2352,3 +2352,195 @@ If it fails: closed; no other hours, thresholds or directions are tried on this 
 - Spread and depth are sampled live now for a USD 500 order. Weekday-night books are probably deeper than
   Sunday-evening ones, so this flatters the rule. Coins without a sample get the median.
 - Funding is fetched only if the rule passes without it.
+
+## Amendment 18 — 2026-12-30: three published market-neutral portfolios
+
+Written before any file of this amendment was downloaded and before its code existed. TRAIN only (data before
+2026-04-01); the crypto holdout stays sealed and any use of it needs the operator's explicit approval. The
+operator asked on 2026-12-30 for new references, tests and a recommendation, and ruled out stopping Solvira.
+That decision changes what is recommended, not what counts as evidence.
+
+### 18a. Why this is new
+Every earlier amendment scored single-coin entries (or one long-only trend portfolio, or spot-hedged carry).
+None tested a dollar-neutral long/short book ranked ACROSS coins. The three rule sets below are copied from
+published work and are not tuned here:
+- S1: H. Khadafi, crypto-perp-factor-research (GitHub, 2026-12-24): average of seven carry/momentum signals.
+- S2: OctopusTakopi, funding-rate-alpha (GitHub): 90-day own-history funding z-score, 3-day hold.
+- S3: Fieberg, Liedtke, Poddig, Walker, Zaremba, "A Trend Factor for the Cross Section of Cryptocurrency
+  Returns" (JFQA 60(7), 2025): 28 technical indicators combined by elastic net (CTREND), here on perps.
+
+### 18b. Known contamination (stated before results)
+- The authors' samples overlap this train window almost completely. S1 reports net Sharpe 1.42 (2020-08 ..
+  2025-11); S2 1.42 (0.77 without 2020-21). A pass here is mostly a REPLICATION, not new evidence.
+- S1's author published monthly returns of a sealed year on Binance, 2025-12 .. 2026-11, which I have read:
+  about +27.6% in total, but the months 2026-04 .. 2026-11 add up to only about +1%, with -12.9% in the last.
+  For S1 our holdout is therefore no longer blind. S2 also shows a partial 2026 (+52).
+- Negative outside evidence read as well: A-share factor transfer repo (funding factor -13.4% June-Sept 2026),
+  Arefev (SSRN 7404139: weekly momentum not distinguishable from zero after costs), arXiv 2611.01951 (CTREND
+  depends heavily on implementation).
+
+### 18c. Data
+B: Binance USDT-M 1d klines and funding, monthly archive <= 2026-03, all listings, delisted included.
+H: Hyperliquid 1d candles and hourly funding, API, endTime < 2026-04-01, validator perps incl. delisted.
+Cleaning, both: zero-volume bars dropped; a gap of 3 or more missing days, or an open more than 60% away from
+the previous close, starts a new contract with a new history; exclusions of A12 plus non-crypto listings.
+
+### 18d. Rules
+Signals use data up to the close of day D (00:00 UTC); fills at the open of D+1; a contract that ends is closed
+at its last price with costs.
+- S1. Universe: 60+ days of history, top 50 by trailing 30-day median dollar volume, daily point in time.
+  carry_L = minus the mean daily funding over L days, momentum_L = return from D-L to D-1 (last day skipped),
+  L in 7, 14, 30; combo = mean of the carry_14 and momentum_14 ranks. For each signal: top quintile long, bottom
+  quintile short, equal weight, 0.5 each side. Target = mean of the seven. Weekly rebalance, seven weekday
+  books averaged. Daily: a position beyond 1.5 x its target is traded back to target.
+- S2. Universe: trailing 90-day mean dollar volume >= USD 5M, 90+ days of funding, at least 20 names. Signal =
+  minus z-score of the latest daily funding against its own previous 90 days. Deciles, equal weight, 0.5 each
+  side, rebalance every 3 days, three phases averaged. No trim.
+- S3. Universe as S1. The 28 indicators of the paper (rsi, stochK, stochD, stochRSI, cci 20, 7 price SMAs, macd,
+  macd-signal, 7 volume SMAs, volmacd, volmacd-signal, chaikin 20, Bollinger low/mid/high/width), ranked to
+  [-0.5, 0.5]. Each week: univariate cross-sectional regressions of next-week return, coefficients averaged
+  over the past 52 weeks; pooled elastic net (mixing 0.5, AICc) of returns on those forecasts over the same 52
+  weeks; equal average of the forecasts with positive weight; quintiles, 0.5 each side, weekly, seven weekday
+  books. Equal weights replace market-cap weights. If the paper leaves a detail open, the choice is written in
+  the code before results.
+
+### 18e. Costs
+B: 5 bps fee + 0.4 bps (volume rank 1-10) or 1.5 bps (others) per side, actual funding. H: 4.5 bps fee + half
+spread per side measured from the live book (spreads only, no returns), actual hourly funding.
+STRESS: slippage 5 bps per side everywhere and fills one day later.
+
+### 18f. Pass rule, N = 3
+Stage 1 (B, S1 2020-08-01 .. 2026-03-31; S2, S3 from the first day their history allows). All must hold:
+ 1. one-sided lower bound of the annualised net Sharpe at 5%/3 = 1.67% > 0 (stationary bootstrap, mean block
+    20 days, B = 5,000, seed 42); 2. net Sharpe > 0 in both halves; 3. > 0 under STRESS;
+ 4. > 0 after removing the single coin with the largest profit; 5. > 0 in 2024-01 .. 2026-03.
+Stage 2 (H, stage 1 passers only, from the first day with 25 names): consistency, not proof (too short):
+ net Sharpe > 0, and > 0 for a USD 1,000 account with USD 10 minimum orders, and correlation of daily returns
+ with B over the same days >= 0.4.
+Passing both = eligible for paper trading on Hyperliquid (no real money) and to be proposed for the holdout.
+Report only, no selection: each S1 signal alone, intraday worst equity from daily highs/lows, calendar years,
+correlation between S1, S2 and S3, net after USD 11/month of VPS on USD 1,000.
+Failing = that rule set is closed; no parameter is changed and re-run.
+
+### 18g. Gates before any real result
+Causality (truncate the data at random days: earlier targets identical), scrambled future changes no past
+return, null world (returns shuffled across coins within each day, funding kept out) mean net Sharpe before
+costs within 2 SE of 0, and a second implementation for whatever passes. Budget slots 17-19.
+
+### 18h. Data and gate note, 2026-12-30, before any strategy return was computed
+- 318 days missing from Binance's monthly files (mainly 2022-02-26..28 and 2022-04-01..02) were filled from its daily
+  files; without this, 49 coins would have restarted their history. 10 listings on stocks, ETFs and metals that A12's
+  list did not know are excluded. 668 contracts remain; 0.55% of universe coin-days have no funding record.
+- Gates passed for all three: 0 causality mismatches, 0 past change under a scrambled future, null-world Sharpes
+  +0.054 (SE 0.105), -0.066 (0.086), +0.007 (0.152).
+- S3 retains no indicator (elastic net keeps nothing) on about half of the days; it is flat then.
+- H universe: median 30-day volume >= USD 250k, from 2024-01-01 (25 names or more from there on).
+
+### 18i. Stage 2 details fixed 2026-12-30, before any Hyperliquid return was computed
+Half spreads measured live (6 rounds, 50 most traded perps): 0.54 bps for ranks 1-10, 1.67 bps for the rest; these are
+the slippage of stage 2. The USD 1,000 account is ONE book that each day trades to the mean of the last 7 (S1) or 3 (S2)
+daily target sets, which is what the averaged weekday books hold; orders under USD 10 are skipped, full closes are not.
+S2's warm-up on H leaves at least 20 names from about 2024-03-01. PAXG-like coins on A12's exclusion list are left out.
+
+## Amendment 19 — 2026-12-30: positioning data, and Binance signals executed on Hyperliquid
+
+Written before any positioning (metrics) file was downloaded except one BTC file (2024-01-15), opened to read its column
+names. TRAIN only; holdout sealed. The operator asked to go on to the next most likely references if a test fails. Going on
+until something passes produces false passes, so every new rule set raises the bar: the count is now 6 (A18: 3, A19: 3).
+
+### 19a. Evidence used
+- Retail long/short account ratio: YangXiaoShawn/open-economic-quant-crypto-factors, +1.39 Sharpe over 2024-06..2026-05 and
+  +11.8% in the four months AFTER publication (2026-06..09) while funding lost 13.4%. QuantumFlow (Hyperliquid wallets,
+  2025-07..2026-11): next-day return 62.7 bp lower after small wallets were most net long, not significant after
+  correction. OctopusTakopi: positioning trades better than funding because it moves slowly.
+- Unravel Finance builds its carry factor from ten exchanges, not one. A18's diagnostics point the same way.
+
+### 19b. Contamination
+The post-publication months above lie inside our holdout period (Binance, other construction): I know their sign. R3's
+components were seen in A18's diagnostics on 2024-01..2026-03 (Sharpes +1.10 and +0.79), so for R3 that window is not a test.
+
+### 19c. Rules
+All: weekly books on seven weekdays averaged, quintiles, 0.5 a side, daily trim at 1.5 x target, as S1.
+- R1 RETAIL: signal = minus the mean over 7 days of the daily mean of log(count_long_short_ratio), Binance daily metrics
+  (all accounts). Long the coins retail is least long. Day D's file is used from the open of D+1 in B and, because it is
+  published with a delay, one day later in the USD 1,000 account of stage 2.
+- R2 BLEND: half S1's target, half R1's target. No other weights are tried.
+- R3 TRANSFER: S1 with Binance prices, volume and funding as signal, Binance's top 50 among coins listed on Hyperliquid that
+  day, executed on Hyperliquid.
+### 19d. Pass rule
+Stage 1 (B, from the first day at least 40 of the 50 members have the ratio): R1 and R2, the five conditions of 18f with the
+lower bound at 5%/6 = 0.83%. R3's long history on Binance is S1, which passed at 0.60 (its 0.83% bound must also be > 0).
+Stage 2 (H, 2024-01-01..2026-03-31, Binance signals and universe as in R3, Hyperliquid prices, hourly funding, fees and
+spreads): one USD 1,000 account, USD 10 minimum orders, signal one day late for R1 and R2's retail half. All must hold:
+net Sharpe >= 0.7; net > 0 in both halves; P&L > USD 132 a year (the VPS); > 0 with 5 bps slippage and one more day of delay.
+A passer of both is nominated. If several pass, the nominee is R2, else R3, else R1 (order fixed now). The nominee then needs
+the operator's approval for the single holdout run on Hyperliquid (2026-04-01 onward) under the locked holdout criteria.
+Gates as 18g for R1. Budget slots 20-22.
+
+## Amendment 20 — 2026-12-30: funding gap between Hyperliquid and Binance, hedged (one leg on each)
+
+Written before any P&L of a paired position was computed. TRAIN only; holdout sealed. Rule sets counted so far: 8 (A18: 3,
+A19: 3, A20: 2). This is not a forecast of prices: it collects a difference in funding with the same coin quantity on both legs.
+
+### 20a. Evidence and what is already known
+- BitMEX Q2 2026 report (own research, via a sponsored FinanceFeeds article): Hyperliquid BTC funding averaged 7.17% a year
+  above Binance 2023-2026, one direction ~95% of the time; ETH 5.31%. Part of that lies in our holdout: I know its sign.
+- MDPI Mathematics 14(2) 346, 26 venues, 8 days: buying the 20 most extreme spreads, 12 of 20 lost, 95% showed reversals.
+  Hence slow averages and hysteresis here, not the spread of the moment.
+- Known from A18: over 2024-01..2026-03 Hyperliquid funding averaged 0.029% a day, Binance 0.005% on the same coin-days
+  (gap about 8.8% a year gross). So a positive gross result is expected; costs, basis and margin are the open question.
+- A15 tested spot long / perp short on majors inside Hyperliquid (failed against HLP and the VPS). This is another trade.
+
+### 20b. Rules (fixed)
+Universe: R3's (Binance top 50 among coins Hyperliquid lists that day), both contracts alive. Decide at the close of day t,
+trade both legs at the open of t+1. Gap g = 30-day mean of (Hyperliquid daily funding - Binance daily funding), >= 28 days.
+- F1 SELECTIVE: enter the coin with the largest |g| while fewer than 10 pairs are held, only if |g| >= 0.02% a day (about
+  7.3% a year; round trip costs about 0.22%, 11 days of it); short the dearer venue, long the cheaper. Leave when |g| rank > 20, |g| < 0.005% a day, the sign flips, or
+  either contract ends.
+- F2 ALWAYS ON: the 10 largest coins by volume rank in the universe, always short Hyperliquid and long Binance; leave at rank > 15.
+Size: 10 slots of 10% of equity per leg, unused slots stay empty; trim both legs to target when a leg exceeds 1.5 x target.
+Account: USD 1,000, half on each venue (2x leverage at full size). When a venue holds under 35% of total equity at a day's open,
+move money back to half, USD 2 per transfer. LIQUIDATION if at the day's worst prices (each short at its high, each long at
+its low, all at once) a venue's equity is under 5% of its gross position.
+Costs: Hyperliquid 4.5 bps + half-spread as A18; Binance 5 bps + 0.4/1.5 bps. Funding as paid. Idle cash earns nothing.
+### 20c. Pass rule (2024-01-01..2026-03-31)
+EDGE, all: net Sharpe lower bound (block bootstrap) at 5%/8 = 0.63% > 0; net > 0 in both halves and in the last 12 months;
+> 0 under STRESS (5 bps slippage on both venues and one more day of delay); no liquidation.
+MONEY: P&L on USD 1,000 > USD 132 a year. Break-even capital is reported.
+EDGE and MONEY: nominated for the single holdout run, if the operator approves. EDGE without MONEY: recorded as a real but
+small edge; the break-even capital goes to the operator. If both pass, F1 is the nominee. Budget slots 23-24.
+Gates: reordering future data must not change past decisions; an independent hand-recomputation of the P&L of F1.
+
+## Amendment 21 — 2026-12-30: three published books and their mix, executed on Hyperliquid
+
+Written before taker-volume data was downloaded and before any of these books was computed. TRAIN only; holdout sealed.
+Rule sets counted so far: 12 (A18: 3, A19: 3, A20: 2, A21: 4).
+
+### 21a. Sources (code read, not run) and contamination
+- T1: Glenn-So-JH/crypto-momentum-xmom. Rules committed before its 2025-26 test. Net Sharpe 1.54 (2020-24), 1.07 (2025-26, 90%
+  interval -0.14 to 2.26), 147 backtests in its ledger, deflated Sharpe 0.43. Its ledger shows most of the test result needs
+  the order-flow signal.
+- T2: adensvaz/sentinel-hyperliquid "champion". Net Sharpe 1.2-1.3 over 5.5 years, chosen by a sweep on that same data.
+- T3: Zusphamm/alpha-pure-vol3. Net Sharpe 1.44 (2021-23), 1.94 (2024+); one commit, no explanation of how it was chosen.
+These results reach into our holdout period, so I know that sign for T1 and T3. The authors saw most of our TRAIN too:
+only T1 on 2025-01..2026-03 is close to untouched. A pass is a replication with Hyperliquid costs, not new proof.
+### 21b. Rules (as published; where I depart, it is listed)
+Signals from Binance daily data at the close of day t. Universe in stage 1: Binance top 50 (A18). Stage 2: R3's universe.
+- T1 FOUR SLEEVES: trend = mean position in the 28/55/110-day close channel; carry = minus 14-day mean funding; flow = 14-day mean
+  taker-buy share of dollar volume; low vol = minus 60-day volatility. z-score each (clip 3), sum, z-score again, divide by 60-day
+  volatility, project out dollar and BTC beta (90 days), 5% per name, 15% volatility target (90-day replay, 30-day half-life),
+  gross <= 3. Move 2/15 of the gap a day; trade one full day after the signal.
+  Departure: our top 50 instead of their USD 25M/12.5M screen; no cap on share of volume (the account is USD 1,000).
+- T2 REGIME MOMENTUM: only if BTC > its 100-day mean: the 5 coins of the top 24 with the highest positive 30-day return, weights
+  proportional to it, 40% cap, 90 days listed; gross 1, scaled down to daily volatility 1.8% (21-day replay, floor 0.25).
+  Departure: no drawdown throttle, crash guard or stops; traded at the next open, not 14:00 UTC.
+- T3 VOLATILITY REVERSAL: mean of three normalised signals, each short: 20-day change of 30-day Parkinson volatility; 20-day
+  z-score of the 20-day volatility of return minus market mean (counted twice, as published). The 30% of the
+  universe with the largest |signal|, equal weight by sign, gross 1, daily. Departure: top 50 instead of top 100 by volume.
+- T4 MIX: half T1, half T2. No other weights are tried.
+### 21c. Pass rule: as A19 (19d), bars unchanged
+Stage 1 (Binance, 2020-10-01..2026-03-31): lower bound at 5%/12 = 0.42% > 0; both halves; stress (5 bps, one more day); without
+the best coin; 2024 on: all > 0. Stage 2 (USD 1,000 on Hyperliquid, USD 10 minimum orders, 2024-01-01..2026-03-31): net Sharpe
+>= 0.7; both halves > 0; P&L > USD 132 a year; stress > 0. A passer of both is nominated for the holdout, if the operator
+approves; order T4, T1, T2, T3. Gates: causality by truncation, and a null world with returns shuffled among coins.
+Budget slots 25-28.

@@ -1,0 +1,14 @@
+[Unit]
+Description=Solvira paper portfolio — carry + momentum, simulated fills, no real money
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=solvr
+WorkingDirectory=/home/solvr/solvira
+# Optional, Telegram token and chat id only. Never put a private key here: this job does not need one.
+EnvironmentFile=-/home/solvr/solvira/.env.paper
+ExecStart=/home/solvr/solvira/venv/bin/python scripts/paper_portfolio.py
+Nice=10
+TimeoutStartSec=45min
