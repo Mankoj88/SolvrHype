@@ -2476,3 +2476,37 @@ net Sharpe >= 0.7; net > 0 in both halves; P&L > USD 132 a year (the VPS); > 0 w
 A passer of both is nominated. If several pass, the nominee is R2, else R3, else R1 (order fixed now). The nominee then needs
 the operator's approval for the single holdout run on Hyperliquid (2026-04-01 onward) under the locked holdout criteria.
 Gates as 18g for R1. Budget slots 20-22.
+
+## Amendment 20 — 2026-12-30: funding gap between Hyperliquid and Binance, hedged (one leg on each)
+
+Written before any P&L of a paired position was computed. TRAIN only; holdout sealed. Rule sets counted so far: 8 (A18: 3,
+A19: 3, A20: 2). This is not a forecast of prices: it collects a difference in funding with the same coin quantity on both legs.
+
+### 20a. Evidence and what is already known
+- BitMEX Q2 2026 report (own research, via a sponsored FinanceFeeds article): Hyperliquid BTC funding averaged 7.17% a year
+  above Binance 2023-2026, one direction ~95% of the time; ETH 5.31%. Part of that lies in our holdout: I know its sign.
+- MDPI Mathematics 14(2) 346, 26 venues, 8 days: buying the 20 most extreme spreads, 12 of 20 lost, 95% showed reversals.
+  Hence slow averages and hysteresis here, not the spread of the moment.
+- Known from A18: over 2024-01..2026-03 Hyperliquid funding averaged 0.029% a day, Binance 0.005% on the same coin-days
+  (gap about 8.8% a year gross). So a positive gross result is expected; costs, basis and margin are the open question.
+- A15 tested spot long / perp short on majors inside Hyperliquid (failed against HLP and the VPS). This is another trade.
+
+### 20b. Rules (fixed)
+Universe: R3's (Binance top 50 among coins Hyperliquid lists that day), both contracts alive. Decide at the close of day t,
+trade both legs at the open of t+1. Gap g = 30-day mean of (Hyperliquid daily funding - Binance daily funding), >= 28 days.
+- F1 SELECTIVE: enter the coin with the largest |g| while fewer than 10 pairs are held, only if |g| >= 0.02% a day (about
+  7.3% a year; round trip costs about 0.22%, 11 days of it); short the dearer venue, long the cheaper. Leave when |g| rank > 20, |g| < 0.005% a day, the sign flips, or
+  either contract ends.
+- F2 ALWAYS ON: the 10 largest coins by volume rank in the universe, always short Hyperliquid and long Binance; leave at rank > 15.
+Size: 10 slots of 10% of equity per leg, unused slots stay empty; trim both legs to target when a leg exceeds 1.5 x target.
+Account: USD 1,000, half on each venue (2x leverage at full size). When a venue holds under 35% of total equity at a day's open,
+move money back to half, USD 2 per transfer. LIQUIDATION if at the day's worst prices (each short at its high, each long at
+its low, all at once) a venue's equity is under 5% of its gross position.
+Costs: Hyperliquid 4.5 bps + half-spread as A18; Binance 5 bps + 0.4/1.5 bps. Funding as paid. Idle cash earns nothing.
+### 20c. Pass rule (2024-01-01..2026-03-31)
+EDGE, all: net Sharpe lower bound (block bootstrap) at 5%/8 = 0.63% > 0; net > 0 in both halves and in the last 12 months;
+> 0 under STRESS (5 bps slippage on both venues and one more day of delay); no liquidation.
+MONEY: P&L on USD 1,000 > USD 132 a year. Break-even capital is reported.
+EDGE and MONEY: nominated for the single holdout run, if the operator approves. EDGE without MONEY: recorded as a real but
+small edge; the break-even capital goes to the operator. If both pass, F1 is the nominee. Budget slots 23-24.
+Gates: reordering future data must not change past decisions; an independent hand-recomputation of the P&L of F1.
