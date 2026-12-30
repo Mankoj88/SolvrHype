@@ -2710,3 +2710,110 @@ EDGE [True, True, True, True, True] PASS  MONEY USD/yr 55 FAIL, liquidations 0 (
   quarters {20241: 0.039, 20242: 0.019, 20243: 0.003, 20244: 0.032, 20251: 0.003, 20252: 0.007, 20253: 0.014, 20254: 0.005, 20261: 0.002}
   worst day -0.0113; coins {'PUMPUSDT#1': -0.3, 'XPLUSDT': -0.1, 'ADAUSDT': -0.0, '0GUSDT': 0.0} {'DOGEUSDT': 17.0, 'SOLUSDT': 19.8, 'BTCUSDT': 20.7, '1000PEPEUSDT': 21.5}
 ```
+
+### Amendment 21 (2026-12-30): T1 is the best book so far and misses one condition by USD 14 a year; T2, T3, T4 FAIL. No nominee.
+
+T1 (four sleeves: trend channel, funding, taker flow, low volatility): stage 1 PASS on all conditions (+1.25; 0.42% bound +0.12;
+2025-01..2026-03, the part its author had held out, +1.02). Stage 2, USD 1,000 on Hyperliquid: net Sharpe +0.80, halves +0.63 and
++0.98, stress +0.96, drawdown 12%, USD 118 a year: MISSES the USD 132 condition, so the recorded verdict is FAIL. The bar
+is not moved after the fact. That condition measures account size against the VPS bill, not the signal: the same
+return clears it from about USD 1,120. The evidence is still thin: P(Sharpe <= 0) is 0.08 on Hyperliquid and 12 rule sets were tried.
+T2 loses since 2024 (-0.14 on Binance, -0.35 on Hyperliquid): the published 1.3 came from 2020-21 and 2023. T3 does not
+reproduce at all (-0.41; its costs alone are 12% a year). T4 is T1 diluted by T2.
+SECOND IMPLEMENTATION (a21_check.py; own code, only the raw panels shared): T1 weights agree to 1e-7; second P&L +1.06 on
+Binance 2024-01..2026-03 (primary +1.05) and +0.76 on Hyperliquid without minimum orders (primary +0.75).
+Null world: T1 -0.07 (SE 0.12). T3 +0.35 (SE 0.13), not zero because T3 is not dollar neutral; it fails regardless.
+```
+members with flow: min 37 median 50.0 BTC share mean 0.498
+causality: mismatching cuts of 4 {'T1 four sleeves': 0, 'T2 regime momentum': 0, 'T3 volatility reversal': 0, 'T4 mix': 0}
+null world T1 four sleeves -0.066 SE 0.119
+null world T3 volatility reversal 0.353 SE 0.131
+
+===== T1 four sleeves
+PRIMARY                           sharpe=+1.253 ann=+0.160 vol=+0.128 mdd=+0.169 price=+0.112 fund=+0.063 cost=-0.015 turn=+24.452
+  boot 0.42% 0.124 5% 0.558 P(<=0) 0.0018
+half1                             sharpe=+1.414 ann=+0.188 vol=+0.133 mdd=+0.169
+half2                             sharpe=+1.081 ann=+0.132 vol=+0.122 mdd=+0.111
+STRESS                            sharpe=+1.062 ann=+0.135 vol=+0.127 mdd=+0.178
+without BTCUSDT                   sharpe=+1.051 ann=+0.137 vol=+0.131 mdd=+0.158
+2024-01..2026-03                  sharpe=+1.048 ann=+0.126 vol=+0.121 mdd=+0.111
+  2025-01..2026-03 1.02; years {2020: 5.86), 2021: 1.42), 2022: 0.39), 2023: 0.99), 2024: 1.09), 2025: 1.15), 2026: 0.39)}
+CONDITIONS [True, True, True, True, True, True] STAGE 1: PASS
+===== T2 regime momentum
+PRIMARY                           sharpe=+0.740 ann=+0.195 vol=+0.264 mdd=+0.269 price=+0.208 fund=+0.002 cost=-0.015 turn=+24.621
+  boot 0.42% -0.460 5% -0.010 P(<=0) 0.0527
+half1                             sharpe=+1.284 ann=+0.332 vol=+0.258 mdd=+0.211
+half2                             sharpe=+0.218 ann=+0.059 vol=+0.269 mdd=+0.269
+STRESS                            sharpe=+0.565 ann=+0.151 vol=+0.267 mdd=+0.443
+without SOLUSDT                   sharpe=+0.661 ann=+0.170 vol=+0.257 mdd=+0.253
+2024-01..2026-03                  sharpe=-0.142 ann=-0.038 vol=+0.265 mdd=+0.269
+  2025-01..2026-03 -0.65; years {2020: 3.23), 2021: 2.07), 2022: -1.16), 2023: 1.24), 2024: 0.32), 2025: -0.72), 2026: nan)}
+CONDITIONS [False, True, True, True, True, False] STAGE 1: FAIL
+===== T3 volatility reversal
+PRIMARY                           sharpe=-0.406 ann=-0.159 vol=+0.392 mdd=+0.841 price=+0.013 fund=-0.055 cost=-0.117 turn=+185.328
+  boot 0.42% -1.473 5% -1.076 P(<=0) 0.8390
+half1                             sharpe=-0.727 ann=-0.284 vol=+0.390 mdd=+0.714
+half2                             sharpe=-0.086 ann=-0.034 vol=+0.394 mdd=+0.595
+STRESS                            sharpe=-0.522 ann=-0.209 vol=+0.401 mdd=+0.898
+without MYXUSDT                   sharpe=-0.538 ann=-0.206 vol=+0.382 mdd=+0.875
+2024-01..2026-03                  sharpe=-0.066 ann=-0.027 vol=+0.413 mdd=+0.595
+  2025-01..2026-03 -0.17; years {2020: -2.98), 2021: -1.16), 2022: 0.38), 2023: -0.37), 2024: 0.11), 2025: -0.91), 2026: 2.6)}
+CONDITIONS [False, False, False, False, False, False] STAGE 1: FAIL
+===== T4 mix
+PRIMARY                           sharpe=+1.220 ann=+0.178 vol=+0.146 mdd=+0.158 price=+0.160 fund=+0.033 cost=-0.015 turn=+23.726
+  boot 0.42% 0.041 5% 0.490 P(<=0) 0.0031
+half1                             sharpe=+1.765 ann=+0.260 vol=+0.147 mdd=+0.158
+half2                             sharpe=+0.665 ann=+0.096 vol=+0.144 mdd=+0.126
+STRESS                            sharpe=+0.989 ann=+0.144 vol=+0.145 mdd=+0.184
+without SOLUSDT                   sharpe=+1.120 ann=+0.157 vol=+0.140 mdd=+0.147
+2024-01..2026-03                  sharpe=+0.327 ann=+0.045 vol=+0.138 mdd=+0.126
+  2025-01..2026-03 -0.14; years {2020: 5.31), 2021: 2.35), 2022: -0.46), 2023: 1.48), 2024: 0.74), 2025: -0.2), 2026: 0.39)}
+CONDITIONS [True, True, True, True, True, True] STAGE 1: PASS
+                        T1 four sleeves  T2 regime momentum  T3 volatility reversal  T4 mix
+T1 four sleeves                    1.00               -0.01                   -0.21    0.43
+T2 regime momentum                -0.01                1.00                   -0.07    0.90
+T3 volatility reversal            -0.21               -0.07                    1.00   -0.15
+T4 mix                             0.43                0.90                   -0.15    1.00
+
+===== T1 four sleeves USD 1000 on Hyperliquid
+PRIMARY                           sharpe=+0.803 ann=+0.118 vol=+0.148 mdd=+0.118 price=+0.116 fund=+0.012 cost=-0.009 turn=+15.827  boot 5% -0.13 P(<=0) 0.077
+half1                             sharpe=+0.627 ann=+0.093 vol=+0.149 mdd=+0.103
+half2                             sharpe=+0.982 ann=+0.143 vol=+0.146 mdd=+0.118
+STRESS                            sharpe=+0.963 ann=+0.146 vol=+0.152 mdd=+0.118
+  no minimum order                sharpe=+0.754 ann=+0.097 vol=+0.128 mdd=+0.100
+CONDITIONS [True, True, False, True] STAGE 2: FAIL  USD/yr 118, after VPS -14
+  quarters {'2024Q1': 0.011), '2024Q2': 0.021), '2024Q3': -0.02), '2024Q4': 0.002), '2025Q1': 0.107), '2025Q2': 0.008), '2025Q3': 0.09), '2025Q4': 0.083), '2026Q1': -0.035)} worst day -0.041, intraday -0.385
+  coins {'XRP': -0.06, 'kSHIB': -0.04, 'NEAR': -0.03} {'BNB': 0.04, 'BTC': 0.04, 'SUI': 0.05}
+===== T2 regime momentum USD 1000 on Hyperliquid
+PRIMARY                           sharpe=-0.351 ann=-0.086 vol=+0.244 mdd=+0.341 price=-0.023 fund=-0.046 cost=-0.017 turn=+29.456  boot 5% -1.39 P(<=0) 0.727
+half1                             sharpe=-0.654 ann=-0.183 vol=+0.279 mdd=+0.341
+half2                             sharpe=+0.055 ann=+0.011 vol=+0.203 mdd=+0.137
+STRESS                            sharpe=-0.353 ann=-0.087 vol=+0.248 mdd=+0.328
+  no minimum order                sharpe=-0.356 ann=-0.087 vol=+0.245 mdd=+0.339
+CONDITIONS [False, False, False, False] STAGE 2: FAIL  USD/yr -86, after VPS -218
+  quarters {'2024Q1': -0.012), '2024Q2': -0.128), '2024Q3': -0.103), '2024Q4': 0.095), '2025Q1': -0.087), '2025Q2': -0.01), '2025Q3': 0.143), '2025Q4': -0.091), '2026Q1': 0.0)} worst day -0.095, intraday -0.266
+  coins {'BCH': -0.07, 'TRB': -0.06, 'PENDLE': -0.06} {'SUI': 0.08, 'DOGE': 0.1, 'XRP': 0.13}
+===== T3 volatility reversal USD 1000 on Hyperliquid
+PRIMARY                           sharpe=-0.759 ann=-0.224 vol=+0.295 mdd=+0.535 price=-0.107 fund=-0.015 cost=-0.102 turn=+170.999  boot 5% -1.62 P(<=0) 0.925
+half1                             sharpe=+0.062 ann=+0.020 vol=+0.317 mdd=+0.276
+half2                             sharpe=-1.724 ann=-0.467 vol=+0.271 mdd=+0.493
+STRESS                            sharpe=-1.243 ann=-0.354 vol=+0.285 mdd=+0.609
+  no minimum order                sharpe=-0.829 ann=-0.246 vol=+0.297 mdd=+0.560
+CONDITIONS [False, False, False, False] STAGE 2: FAIL  USD/yr -224, after VPS -356
+  quarters {'2024Q1': -0.141), '2024Q2': 0.125), '2024Q3': 0.096), '2024Q4': -0.065), '2025Q1': -0.056), '2025Q2': -0.059), '2025Q3': -0.315), '2025Q4': -0.061), '2026Q1': -0.027)} worst day -0.071, intraday -0.349
+  coins {'kPEPE': -0.16, 'PNUT': -0.08, 'HBAR': -0.08} {'EIGEN': 0.05, 'INJ': 0.09, 'kFLOKI': 0.1}
+===== T4 mix USD 1000 on Hyperliquid
+PRIMARY                           sharpe=+0.032 ann=+0.004 vol=+0.139 mdd=+0.179 price=+0.037 fund=-0.022 cost=-0.010 turn=+17.985  boot 5% -1.05 P(<=0) 0.498
+half1                             sharpe=-0.303 ann=-0.050 vol=+0.165 mdd=+0.179
+half2                             sharpe=+0.548 ann=+0.059 vol=+0.107 mdd=+0.087
+STRESS                            sharpe=+0.065 ann=+0.009 vol=+0.139 mdd=+0.149
+  no minimum order                sharpe=+0.041 ann=+0.005 vol=+0.128 mdd=+0.191
+CONDITIONS [False, False, False, True] STAGE 2: FAIL  USD/yr 4, after VPS -128
+  quarters {'2024Q1': 0.021), '2024Q2': -0.06), '2024Q3': -0.065), '2024Q4': 0.059), '2025Q1': -0.019), '2025Q2': -0.006), '2025Q3': 0.119), '2025Q4': -0.031), '2026Q1': -0.008)} worst day -0.032, intraday -0.314
+  coins {'NEAR': -0.04, 'PENDLE': -0.04, 'SOL': -0.03} {'PENGU': 0.04, 'DOGE': 0.05, 'SUI': 0.06}
+                        T1 four sleeves  T2 regime momentum  T3 volatility reversal  T4 mix
+T1 four sleeves                    1.00               -0.22                   -0.04    0.21
+T2 regime momentum                -0.22                1.00                   -0.09    0.87
+T3 volatility reversal            -0.04               -0.09                    1.00   -0.07
+T4 mix                             0.21                0.87                   -0.07    1.00
+```
