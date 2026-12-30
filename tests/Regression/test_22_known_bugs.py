@@ -378,33 +378,6 @@ class TestBug15TelegramEscaping:
 
 
 # =============================================================================
-# Bug #16 — Outdated Anthropic model name
-# Severity: 🟢 MINOR — weekly review fails 404
-# =============================================================================
-class TestBug16AnthropicModel:
-    def test_model_string_is_current(self):
-        from self_review.claude_review import MODEL_NAME
-        assert MODEL_NAME in {"claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"}
-
-
-# =============================================================================
-# Bug #17 — JSON fence parsing breaks on ```json prefix
-# Severity: 🟡 MAJOR — review verdict misparsed → may auto-pause incorrectly
-# =============================================================================
-class TestBug17JsonFenceParsing:
-    @pytest.mark.parametrize("raw", [
-        '```json\n{"verdict":"ok"}\n```',
-        '```\n{"verdict":"ok"}\n```',
-        '{"verdict":"ok"}',
-        'Here is the analysis:\n```json\n{"verdict":"ok"}\n```\n',
-    ])
-    def test_fence_stripped(self, raw):
-        from self_review.claude_review import parse_review_response
-        result = json.loads(parse_review_response(raw))
-        assert result["verdict"] == "ok"
-
-
-# =============================================================================
 # Bug #18 — last_signal_time not in Position.to_dict()
 # Severity: 🟢 MINOR — anti-spam filter resets on restart
 # =============================================================================

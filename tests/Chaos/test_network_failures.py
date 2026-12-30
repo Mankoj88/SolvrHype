@@ -83,18 +83,6 @@ class TestTelegramUnreachable:
 
 
 # =============================================================================
-# CH4 — Anthropic API down → skip review, do not pause trading
-# =============================================================================
-class TestAnthropicDown:
-    def test_weekly_review_skips_gracefully(self, mock_anthropic):
-        from anthropic import APIConnectionError
-        mock_anthropic.messages.create.side_effect = \
-            APIConnectionError(request=MagicMock())
-        # Should log error and skip; NOT pause trading.
-        pytest.skip("Wire claude_review.run_weekly_review()")
-
-
-# =============================================================================
 # CH5 — Arbitrum RPC rate limit (backoff)
 # =============================================================================
 class TestArbitrumRpcRateLimit:

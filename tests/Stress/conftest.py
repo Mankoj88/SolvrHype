@@ -380,6 +380,13 @@ def isolate_state_dir(tmp_path, monkeypatch):
     # OrderManager caches STATE_FILE as a class attr — patch it too
     from execution import order_manager as om
     monkeypatch.setattr(om.OrderManager, "STATE_FILE", data_dir / "positions_state.json")
+    # trade_logger / tax_logger copied DB_PATH / DATA_DIR at import, so patching
+    # config alone left their writes pointed at the real data/ folder. Point
+    # them here too and build the real schema (same as the seeded_db fixture).
+    from monitoring import trade_logger, tax_logger
+    monkeypatch.setattr(trade_logger, "DB_PATH", data_dir / "solvira.db")
+    monkeypatch.setattr(tax_logger, "TAX_LOG_PATH", data_dir / "tax_log.csv")
+    trade_logger.init_db()
     yield data_dir
 
 

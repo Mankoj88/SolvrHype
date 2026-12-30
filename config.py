@@ -16,7 +16,6 @@ ARBITRUM_RPC_URL = os.getenv("ARBITRUM_RPC_URL", "https://arb1.arbitrum.io/rpc")
 DESTINATION_USDT_WALLET = os.getenv("DESTINATION_USDT_WALLET")
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 
 # === ENVIRONMENT ===
 USE_TESTNET = os.getenv("USE_TESTNET", "true").lower() == "true"
@@ -190,6 +189,11 @@ MAX_CONSECUTIVE_LOSSES = 7
 # Net deposited principal. Update via .env on each top-up (no redeploy).
 # Risk limits below derive from this so they scale with the account.
 INITIAL_CAPITAL_USD = float(os.getenv("INITIAL_CAPITAL_USD", "128.08"))
+# Weekly performance report: first day (UTC, YYYY-MM-DD) of the current report
+# period = first live fill of the current strategy configuration. It is also
+# the fixed capital base period: when INITIAL_CAPITAL_USD changes, set a new
+# start (the report refuses to mix capital bases). Reporting only.
+REPORT_PERIOD_START = os.getenv("REPORT_PERIOD_START") or None
 MAX_DAILY_LOSS_PCT = 5.0
 # Derived from INITIAL_CAPITAL_USD: daily loss cap = 5% of principal.
 # The MAX_DAILY_LOSS_PCT branch additionally scales with live equity.

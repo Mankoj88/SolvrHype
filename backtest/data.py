@@ -99,6 +99,12 @@ def load_ctx_snapshots(
     filter hypotheses. Malformed lines are skipped (the live writer is
     best-effort)."""
     d = Path(data_dir or DATA_DIR) / "ctx_snapshots"
+    if not d.is_dir():
+        # every live ctx snapshot is dated >= 2026-04-01 (holdout) and was moved
+        # to data_local/holdout_sealed/; fail loudly instead of returning [].
+        raise FileNotFoundError(
+            f"{d} does not exist: ctx snapshots are holdout data, sealed in "
+            "backtest/data_local/holdout_sealed/ (docs/backtest_preregistration.md)")
     snapshots: list[dict] = []
     for path in sorted(d.glob("*.jsonl")):
         with open(path, "r", encoding="utf-8") as f:

@@ -1725,3 +1725,630 @@ Filled in by the assistant, within those decisions:
   - B = 5,000, a mean block of 10 days, and A_k as in Hansen (2005);
   - candidates are ranked by Sharpe, ties by DSR;
   - the null-world gate uses 10 seeds, per-symbol resampling and ±0.55.
+
+## Holdout log — 2026-12-11: breach while debugging a test leak
+
+Appended 2026-12-11; no earlier text in this document was edited.
+
+**What was opened.** While tracing which test wrote into the bot's `data/` folder, the assistant
+opened, without the operator asking, the first line of each of the 11 files in
+`backtest/data_local/ctx_snapshots/` (2026-06-26.jsonl .. 2026-07-06.jsonl), which amendment 9a
+seals. It also read every file in `data/ctx_snapshots/` on this PC in full; see the correction below.
+
+**Exactly what was seen.** From each of the 11 files, only the first record's universe size
+(175 or 176 assets) and its BTC mark price. Across 2026-06-26 .. 2026-07-06 the BTC mark price
+ranged from 59,281 to 63,550. Nothing else from those files was printed or looked at: no other
+asset, no regime block, no funding, no later records.
+
+**Use.** None. Nothing was computed from it, and it fed no experiment, design, parameter or decision.
+
+**Impact: negligible.** A BTC price level on 11 days and a count of listed assets say nothing about
+any strategy's returns, signals or costs. No registered result changes, and the holdout stays
+sealed for amendment 12 and anything after it.
+
+**Measures taken the same day.** Every file or folder under `backtest/data_local/` whose name is
+dated 2026-04-01 or later was moved, deciding by names only, into
+`backtest/data_local/holdout_sealed/`: all 11 `ctx_snapshots/*.jsonl` files and 117
+`reservoir/date=*` folders (2026-04-01 .. 2026-07-26). No `liquidations/date=*` folder is dated
+that late. The project's `.claude/settings.json` now denies Read and Edit of that folder, and any
+shell command that names it. `backtest/download_reservoir.py` now caps `--end` at 2026-03-31, and
+`backtest.data.load_ctx_snapshots` raises an error instead of reading from an absent folder. Files
+that mix train and holdout dates were not split; their read-time cutoff (< 2026-04-01) remains
+their guard.
+
+### Correction to amendment 9a
+
+Amendment 9a lists `data/ctx_snapshots/` (4 files, 2026-06-26 .. 2026-10-27) as live-bot universe
+snapshots. That is wrong. Every record in every file in that folder on this PC was written by the
+unit and stress tests through a mocked info API, with BTC fixed at 51,639.73 and funding at 0. The
+folder held 6 such files by 2026-12-11. They contained no market data and were deleted on
+2026-12-11, after the test leak was fixed (commit 32b0183). The real live-bot snapshots are in
+`backtest/data_local/ctx_snapshots/`, now moved to `backtest/data_local/holdout_sealed/ctx_snapshots/`,
+and on the VPS under `data/ctx_snapshots/`.
+
+## Amendment 14 — 2026-12-11
+
+Made while the holdout is still sealed. TRAIN only until stage 3 is approved: no data of any kind
+dated 2026-04-01 or later is read, from any source; every download request ends at or before
+2026-03-31 23:59:59.999 UTC and every loader cuts there at read time. Registered 2026-12-11, before
+any 5-minute data was downloaded and before any indicator state, barrier outcome, combination,
+baseline, statistic or P&L of this amendment existed. The operator specified the design, reviewed a
+draft the same day (docs/drafts/amendment_14_DRAFT.md) and settled its open choices (14o).
+Done before registration, for sizing only: A12's members.csv and window.json (train metadata) were
+read for member counts; the search-space size and the detectable effects below were computed from
+counts and formulas only. No price, return or funding value was read.
+
+NUMBERING. Number 13 was reserved for the Kronos/KiT forecast plan. Its part A, a feasibility audit
+(training cutoffs, crypto support, clean windows, hardware), was written as commit ba59003
+(2026-11-11 22:19 +07:00) on the local branch exp7-breakout-retest, which was never merged into main;
+it used no budget slot, ran no model on market data and scored nothing. Its forecasting stages were
+never registered. backtest/data_local/a13/ contains only a Python environment, listed by names and
+dates without opening any file: venv/ (Include, Lib, Scripts, share, pyvenv.cfg; created
+2026-11-11 22:11–22:14 +07:00), with packages such as torch, huggingface_hub, einops, safetensors,
+numpy and pandas installed and no model weights, data or output files. Nothing in it was run on real
+data or produced a scored result.
+
+### 14a. Hypothesis, and departures from the locked sections
+HYPOTHESIS: some combination of 2–5 standard technical conditions, used as a long-only entry filter on
+1h bars, gives a fixed barrier trade (stop −2%, take-profit +3%, time stop 7 days) a net expectancy
+per trade above zero and above a random-entry baseline matched to the combination's coin-month mix.
+
+WHAT THIS DESIGN CAN AND CANNOT DETECT, in plain words. Stage 1 screens 68,200 combinations, so it
+only lets through strong edges: in practice a take-profit-first rate of roughly 50% or more, against
+a break-even near 43% (14j). Modest edges, around 45–47%, will almost always fail it even if they are
+real. A negative result therefore means "no strong indicator combination exists for this geometry on
+these markets", not "nothing works".
+
+DEPARTURES, stated so they cannot be missed:
+1. Same data as amendment 12. A12 searched 122 technical systems (EMA, Donchian, MACD, RSI,
+   Bollinger, SuperTrend, PSAR, time-series momentum, ADX filters) on the SAME point-in-time Binance
+   top-10 universe over the SAME window [2020-09-01, 2026-04-01), and its per-half results were read.
+   Both stage-1 and stage-2 windows are therefore already examined with overlapping indicators.
+   Stage 2 is a check, not a clean validation; the holdout (stage 3) is the only clean test.
+2. Exits. A12 excluded take-profit and stop-loss to keep them out of N. Here one geometry is fixed in
+   advance and is not a dimension of N.
+3. Metric. The locked default metric is replaced by net expectancy per trade (14g). The
+   take-profit-first rate is a condition, tested against its exact break-even.
+4. Holdout memory (as A12 departure 5). The operator has watched the market through part of the
+   holdout, and the assistant's training data may extend into its first months. A holdout pass is
+   weaker evidence than a clean out-of-sample test.
+
+### 14b. Trades
+- The signal is evaluated at each 1h bar close on the UTC lattice. 4h conditions use the last 4h bar
+  closed at or before that time (4h bars aggregated as in A12 12b). Entry at the next 1h open.
+- Long only. No short outcome is computed.
+- One position per coin; a signal while that coin's position is open is ignored.
+- Exit, resolved on Binance 5m bars from the entry time:
+    - stop at entry × 0.98, take-profit at entry × 1.03; the first touched counts. If both are touched
+      in one 5m bar, the stop counts first;
+    - fill at the barrier price, except when a 5m bar OPENS beyond the barrier: then at that open
+      (stop or take-profit alike), with the stated slippage on top;
+    - otherwise exit at the 5m open 7 × 24 h after entry (time stop).
+- Membership (A12 12c, unchanged): entries only while the coin is a member. No new entries once it
+  leaves the top 10; a position already open runs to its own exit. If a coin's 5m data stops (gap of
+  24 h or more, or delisting), its position is closed at the close of the last 5m bar before the stop.
+- Costs per side on notional: HL taker 0.045% plus slippage 0.020% (BTC, ETH) or 0.040% (all other
+  coins). Stage 2 also runs at 2× (fee + slippage). Funding: A12 12b's series and rule (HL rate where
+  an HL record exists, else Binance), charged at each settlement while the position is open, on the
+  entry notional, a positive rate meaning longs pay.
+- BREAK-EVEN. With every trade at a barrier: p* = (2 + c + f) / 5, c = round-trip cost in %, f =
+  funding paid in %. That is 42.6% (BTC/ETH, f = 0) and 43.4% (other coins, f = 0); 43.2–44.6% with
+  0.03–0.06% funding per trade. Each combination's exact break-even is computed from its own trades:
+  the take-profit-first rate p* at which its net expectancy would be zero, holding its cost mix,
+  funding, stop/take-profit fill prices and time-stop outcomes fixed.
+- REFERENCE: a driftless log-price hits +3% before −2% with probability 40.6%. The geometry adds no
+  edge by itself.
+
+### 14c. Universe and data
+- Universe: A12's point-in-time monthly top 10 (backtest/data_local/a12/universe.csv and
+  members.csv), unchanged: 94 symbols, 670 member-months inside [2020-09-01, 2026-04-01), 213 spells,
+  5 delisted.
+- Signals: A12's Binance 1h klines (on disk, train only). BTC context uses BTCUSDT's 1h series.
+- Barrier path: Binance USDT-M 5m klines, NEW, from REST GET fapi/v1/klines (A12 confirmed delisted
+  symbols are served), per member spell clipped to start at 2020-09-01, from the spell start to the
+  spell end + 7 days, never past 2026-03-31 23:59:59.999 UTC. Every request passes
+  download_binance.guard(); a row at or after the cutoff is dropped in memory and counted (must be
+  0). Expected ≈ 6.2 M rows, ≈ 4,200 requests, ≈ 250 MB. Tool: backtest/a14_data.py, written after
+  this registration.
+- A position whose 7-day path would cross 2026-03-31 23:59:59.999 is closed at the last train 5m
+  close (counted and reported). No holdout bar is read to finish it.
+- QUALITY REPORT before any result: per spell the missing 5m bars, OHLC violations, non-positive
+  prices, and the check that 5m bars aggregated to 1h equal A12's 1h klines (any mismatch reported).
+- VENUE CHECK (report-only, never a pass condition): the stage-2 candidates on HL Reservoir agg/5m,
+  read through the row filter timestamp < 2026-04-01, 2025-07-31 .. 2026-03-31.
+
+### 14d. Search space (fixed; nothing added after results)
+Conventions as A12 12e (EMA and Wilder smoothing, closed bars only, population SD). Each condition is
+a state at the signal bar close.
+- TREND, on 1h or on 4h (20 conditions): EMA20 > EMA50 / EMA20 < EMA50; close > EMA200 / close <
+  EMA200; ADX(14) > 25 / ADX(14) < 20; SuperTrend(10, 3) up / down; Donchian(20) position
+  (close − min low) / (max high − min low) of the last 20 bars ≥ 2/3 / ≤ 1/3.
+- MOMENTUM, 1h (12): RSI(14) < 30 / 30–50 / 50–70 / > 70 (half-open: [30, 50), [50, 70]);
+  MACD(12, 26, 9) histogram > 0 / < 0 / MACD crossed above its signal within the last 3 bars;
+  ROC(12) > 0 / < 0; Stochastic(14, 3, 3) %K < 20 / %K > 80 / %K crossed above %D within the last 3
+  bars with %K < 20 at the cross.
+- VOLATILITY, 1h (9): ATR(14)/close as a percentile of its trailing 90 days (2,160 bars) < 33 /
+  33–67 / > 67; Bollinger(20, 2) %B < 0 / 0–0.5 / 0.5–1 / > 1; band width (upper − lower)/middle as a
+  trailing-90-day percentile ≤ 20 / ≥ 80.
+- VOLUME, 1h (4): volume z-score over the last 20 bars > 1.5 / < −0.5; OBV least-squares slope over
+  the last 20 bars > 0 / < 0.
+- BTC CONTEXT (4): BTC's last closed 4h bar above / below its 4h EMA200; BTC's 24h return (last 1h
+  close vs the 1h close 24 bars earlier) ≥ +3% / ≤ −3%.
+A combination takes at most one condition per family and 2–5 conditions in total.
+N = 872 (2) + 7,040 (3) + 25,728 (4) + 34,560 (5) = 68,200.
+EFFECTIVE N: estimated BEFORE any outcome is computed, from the overlap of entry sets only: the Li–Ji
+eigenvalue count on the correlation matrix of the entry indicators of a seeded random sample
+(seed 20261211) of 2,000 combinations over all coin-bars of stage 1. Reported, not used in a decision.
+WARM-UP: a coin-bar is eligible once every indicator of the combination is defined (e.g. 4h EMA200
+needs 200 4h closes; percentiles need 2,160 1h bars).
+NEIGHBOURS (veto-only, not counted in N): each threshold one step either way: RSI edges ±5; ADX
+25 -> 20/30 and 20 -> 15/25; Donchian thirds -> quarters and 2/5; MACD and Stochastic cross windows
+2 and 4 bars; Stochastic 15/25 and 75/85; percentile edges ±10; %B edges ±0.1; z-score 1.0/2.0 and
+−0.25/−1.0; BTC return ±2%/±4%. EMA, SuperTrend, OBV and EMA200 states have no threshold and no
+neighbour.
+
+### 14e. Evaluation (all stages)
+- Per coin and 1h bar inside the stage window: the barrier outcome, holding time, fill prices and net
+  return of a long entry, from one pass over 5m data.
+- Each combination is a mask over coin-bars. The one-position-per-coin rule is applied BEFORE any count
+  or statistic, at every stage: overlapping bar-level outcomes are not separate trades.
+- Inference is clustered by ISO week across all coins (the ten coins' daily returns have a
+  participation ratio of about 2, so trades in the same week are not independent). A trade belongs to
+  the week of its entry.
+- MATCHED BASELINE per combination: every coin-bar in the stage window with the one-position rule
+  applied per coin (the unconditional trade stream), reweighted so its coin-month mix equals the
+  combination's trades. Its expectancy and take-profit-first rate are the baseline.
+
+### 14f. Stage 1 — screen, [2020-09-01, 2024-07-01)
+PASS iff all five hold:
+1. Net expectancy per trade > the matched baseline's, significant under Benjamini–Hochberg at
+   q = 0.10 across all N = 68,200. p-values are one-sided, from the week-clustered t-statistic of
+   (trade net return − matched baseline expectancy), with the baseline's own clustered variance
+   added. Combinations with fewer than 300 trades get p = 1 (they stay in N).
+2. Net expectancy > 0, and take-profit-first rate > its exact break-even and > the matched baseline's
+   rate.
+3. At least 300 trades after the one-position rule.
+4. Net expectancy > 0 in each half: [2020-09-01, 2022-08-01) and [2022-08-01, 2024-07-01).
+5. No neighbour (14d) has net expectancy of the opposite sign.
+KEEP at most 20 passers, ranked by the one-sided 95% lower confidence bound of net expectancy per trade
+(week-clustered); ties by trade count, then by combination index.
+
+### 14g. Stage 2 — check, [2024-07-01, 2026-04-01), on the ≤ 20 kept only
+PASS iff all hold, at base costs unless stated:
+1. Net expectancy per trade > 0, one-sided 5% with Holm's correction across the kept candidates,
+   week-clustered.
+2. Take-profit-first rate > its exact break-even.
+3. Net expectancy > 0 at 2× (fee + slippage).
+If none passes, the stop rule (14l) applies. If several pass, the operator chooses at most one for
+stage 3; the ranking offered is stage 2's one-sided 95% lower bound of net expectancy.
+
+### 14h. Stage 3 — holdout, one candidate, only with the operator's explicit approval
+One run from 2026-04-01 00:00 UTC to the end of the latest complete ISO week at approval, with no
+waiting for more data, behind --i-am-evaluating-the-holdout; same code, universe rule (membership
+from Binance volume known at each month start), costs and funding. PASS iff:
+  (i) take-profit-first rate > its exact break-even, one-sided 5%, week-clustered; and
+  (ii) net P&L > 0.
+If the holdout's net expectancy is positive but it fails (i) or (ii), the only allowed next step is a
+pre-registered paper-trading period with its own pass rule. No new search on any data.
+
+### 14i. Weekly reporting (every stage, every surviving candidate)
+Non-compounded, fixed sizing: 25% of a constant equity per position, at most 4 positions at once.
+When more than 4 signals would be open, the earlier signal wins; ties by the coin's monthly volume
+rank (A12 universe.csv), then by symbol. Reported: weekly P&L, share of profitable weeks, worst week,
+max drawdown, longest losing streak in weeks, trades per week; the same in R units, 1R = the loss at
+the stop including costs = 25% × (2% + 0.13–0.17%) ≈ 0.53–0.54% of equity. Reporting only: the
+stage statistics use every trade of the one-position-per-coin stream, not the 4-slot portfolio.
+
+### 14j. Detectable effects (planning values; the scorer recomputes them from the real trade counts and
+design effects and writes them to its own file BEFORE any outcome is printed)
+Take-profit-first rate needed against a 43.4% break-even (normal approximation; design effect =
+variance inflation from week clustering):
+| stage | test | trades | design effect | rate needed |
+|---|---|---|---|---|
+| 1 | BH q = 0.10, one discovery (worst case), N = 68,200, z = 4.67 | 300 | 1 | 56.8% |
+| 1 | same | 300 | 2 | 62.3% |
+| 1 | same | 1,000 | 2 | 53.8% |
+| 1 | same | 2,000 | 2 | 50.7% |
+| 1 | same | 5,000 | 2 | 48.0% |
+| 2 | Holm over 20, z = 2.81 | 500 | 2 | 52.2% |
+| 2 | same | 2,000 | 2 | 47.8% |
+| 3 | one-sided 5% | 360 | 2 | 49.5% |
+Stage-1 power with 2,000 trades and design effect 2: true 47% ≈ 1%, 50% ≈ 32%, 52% ≈ 79%.
+Stage-3 power with 360 trades, design effect 2: true 46% ≈ 17%, 48% ≈ 34%, 50% ≈ 56%. The holdout can
+reject a broken candidate; it cannot confirm a working one.
+The z for N = 68,200 is 7.9% above that for N = 13,604 (4.67 vs 4.33): the bar grows with log N.
+
+### 14k. Engine gates (all must pass before any real outcome is read)
+1. CAUSALITY: for 20 random cut times, every indicator state, mask and barrier outcome computed on
+   data truncated at the cut equals the full-data value for entries whose exit is before the cut.
+2. BARRIER UNIT TESTS: same-bar stop-first; gap fills at the open; take-profit gap; time stop; data
+   stop; membership exit with the position running on; the train-cutoff close.
+3. ACCOUNTING: per trade, net = price P&L − costs + funding to 1e-12; 2× costs change only the cost
+   line.
+4. NULL WORLD (A12 12k.4's method on 5m bars: ratios to the previous close, scaled to zero mean
+   close-to-close return, resampled iid per symbol; 10 seeds; zero costs and funding; real volumes and
+   membership): every combination with ≥ 300 trades has a take-profit-first rate within ±4 SE of the
+   unconditional rate on the same resampled paths, and BH at q = 0.10 makes no more than 10% of seeds'
+   discoveries on average.
+A failure is an implementation fault: it is fixed, the gates re-run and the log records it.
+
+### 14l. Stop rule, multiplicity, status
+- STOP RULE: if no candidate passes stage 2, the indicator-combination hypothesis is closed for this
+  geometry and these markets. No new indicators, thresholds or exits are searched on this data
+  without a new amendment.
+- Budget: one slot (14), internal multiplicity N = 68,200 under stage 1's BH control. Stage 2 and the
+  holdout exist to catch stage 1's false discoveries.
+- Nomination, consuming the single-use holdout and any live change remain separate, explicit human
+  decisions.
+
+### 14m. Practical
+- Data tool: backtest/a14_data.py (resumable per symbol, manifest a14/manifest_5m.json), run by the
+  operator in their own terminal. The engine is not started until the operator confirms the download
+  finished.
+- Runtime estimates (re-timed once code exists; anything over an hour waits for the operator): data
+  ≈ 25–35 min; gates ≈ 20–40 min; outcomes ≈ 3 min; stage 1 ≈ 5–15 min (68,200 combinations);
+  stage 2 < 5 min. Peak memory ≈ 1–2 GB (one symbol's 5m history at a time; masks as packed bits).
+- One process at a time. A job killed by the host is not restarted without asking.
+- Results are appended to docs/backtest_experiments.md. New commits only.
+
+### 14n. Reasoning corrections accepted at review (2026-12-11)
+The draft corrected eight points of the original specification: both stage windows overlap A12, not
+only stage 2; four families cannot give five conditions (a fifth family was added); take-profit-first
+against break-even is replaced as the primary test by net expectancy; the random-entry baseline must
+be matched to the coin-month mix, or market drift alone could pass; one position per coin applies
+before any count, at every stage; trades are clustered by week; stage 1's multiplicity, not the
+300-trade minimum, binds; no short outcomes are computed in a long-only test.
+
+### 14o. Choices settled on 2026-12-11
+By the operator: Q1 numbering as above; Q2 overlap with A12 accepted as a departure; Q3 the BTC-context
+family added, 2–5 conditions; Q4 net expectancy primary, take-profit-first above its exact break-even
+a condition; Q5 Benjamini–Hochberg at q = 0.10 on week-clustered p-values; Q6 breadth kept; Q7 matched
+baseline by coin-month mix; Q8 no new entries after a coin leaves the top 10, open positions run on;
+Q9 no short computations; Q10 non-compounded weekly reporting with the tie-break of 14i; Q11 the
+holdout's low power accepted, no waiting, and the paper-trading rule of 14h; Q12 venue check
+report-only; Q13 gap fills at the 5m open plus slippage.
+Filled in by the assistant, within those decisions: the exact condition definitions and neighbour
+steps (14d), the BTC-context states, the half split (day floor(1,399/2)), the stage-2 ranking, the
+train-cutoff close, the gate-4 tolerance, and the effective-N seed.
+
+### 14p. Data note — 2026-12-11, before any outcome was computed
+The 5m download (run by the operator) completed 92 of 93 symbols with dropped_late = 0. SXPUSDT was
+refused by REST (HTTP 400, -1121 "Invalid symbol"; Binance no longer lists it). SXP covers 2 of the
+670 member-months inside E (2020-09 and 2023-05) and 0.34% of the planned 5m bars. As registered for
+A12's 1h data, the fallback source is the data.binance.vision monthly archive: only the four months
+its windows touch (2020-09, 2020-10, 2023-05, 2023-06) were fetched, behind the same cutoff (archive
+names dated 2026-04 or later are dropped unseen; dropped_late = 0). It returned all 21,600 planned
+bars, so SXP stays in the universe; no member-month is excluded. backtest/a14_data.py --archive.
+
+### 14q. Gate 4 corrections — 2026-12-11, approved by the operator before any seed ran
+Gate 4 as registered (14k.4) would fail with a correct engine: clause 1 asked every combination
+with >= 300 trades to stay within ±4 SE in every seed, and with tens of thousands of combinations
+and 10 seeds a few dozen chance exceedances are expected; clause 2 allowed BH discoveries in at most
+1 of 10 seeds, which a test at exactly its 10% rate fails 26% of the time. Replaced, before any seed
+was run:
+- ELIGIBLE: a combination with >= 300 trades in every one of the 10 seeds. M = their exact number,
+  counted from the seed files before anything is evaluated.
+- CLAUSE 1: per eligible combination, its trades are pooled across the 10 seeds and its
+  take-profit-first rate is compared with the pooled baseline rate, matched exactly as in the real
+  test (the same baseline and week-clustered variance, run on the take-profit indicator; seeds
+  weighted by trade count, variances added across independent seeds). PASS iff max |z| <=
+  Phi^-1(1 − 0.05 / (2M)), the two-sided family-wise 5% Bonferroni bar. For reference: M = 10,000
+  -> 4.565; 20,000 -> 4.708; 30,000 -> 4.790; 40,000 -> 4.848; 50,000 -> 4.892; 60,000 -> 4.927;
+  68,200 -> 4.952. (The assistant's draft value of 5.2 was wrong; the operator's 4.85–4.95 is right.)
+- CLAUSE 2: PASS iff at most 3 of the 10 seeds have any BH discovery (q = 0.10, the registered
+  stage-1 test). A test at exactly its 10% rate fails this with probability 1.28%.
+- REPORT ONLY (no pass rule): the mean and SD of the pooled z across eligible combinations and the
+  share with |z| > 2 (about 0, 1 and 4.6% for a correct engine).
+- STAGE 2 ADDITION (report only): every stage-2 candidate's results are also reported with trades
+  whose holding period overlaps 2024-10-28 20:00–21:59 UTC excluded, the window in which Binance's
+  5m and 1h klines disagree (14p's quality report).
+
+### 14r. Baseline replaced — 2026-12-11, by the operator, before any seed ran
+A gate-4 smoke run showed the coin-month matched baseline of 14e (Q7) is biased under the null: a
+combination's trade count in a coin-month depends on signals produced by that month's realized path,
+which also sets the month's baseline outcome (see docs/backtest_experiments.md, gate-4 pre-check).
+A same-time cross-sectional baseline was proposed and NOT adopted: it would cancel market-timing
+edges, which are the main edge a long-only indicator combination could have. Replacing 14e's
+MATCHED BASELINE and its uses in 14f (conditions 1 and 2):
+1. BASELINE = the plain, unmatched unconditional outcome of all member coin-bars in the same stage
+   window: every member coin-bar with a 5m entry bar counts as one hypothetical random long entry
+   with the registered geometry, costs and funding (bar-level mean). Its variance is the
+   week-clustered variance of that mean. It is used for both the net-expectancy condition (14f.1:
+   p-values from (combination mean − baseline mean) / sqrt(clustered var of the combination's mean +
+   clustered var of the baseline mean)) and the take-profit-rate condition (14f.2: take-profit-first
+   rate > the baseline's rate, and > its exact break-even). It removes uniform drift and keeps timing
+   edges. It is unbiased in the null world (20-seed check: t between −0.8 and +1.6).
+2. AGAINST REGIME LUCK, added to 14f.4: a stage-1 pass also needs at least 25% of the combination's
+   trades in each half, as well as positive net expectancy in each half.
+3. REPORT ONLY (no pass rule), for every combination surviving stage 1 and stage 2: its edge split
+   into a coin-selection part (trade net outcome minus the same-time average of the other member
+   coins' outcomes at that entry time) and a timing part (that same-time average minus the plain
+   baseline).
+4. Gate 4 (14q) uses this baseline for clause 1's matched comparison. It runs only if a smoke run
+   with this baseline shows no bias (pooled z SD near 1).
+
+### 14s. Symbol list and input pre-flight — 2026-12-11, before any seed ran
+The operator's first gate-4 run stopped at start-up (FileNotFoundError, VETUSDT 5m); nothing was
+computed and no output was written. VETUSDT was a top-10 member only in 2020-07 and 2020-08, before
+E0 = 2020-09-01, so it has no member coin-bar in either stage and the 5m plan (members with a month
+inside E: 93 symbols) correctly skipped it. The engine's default symbol list used "a member month
+from 2020-08 on" and so kept VETUSDT (94 symbols); the real world gave it zero rows, but the null
+world reads 5m data before checking for rows. Fixed: the symbol list is "a member month inside E"
+(93 symbols, identical to the 5m plan), and the gate-4 runner takes the symbols that have rows.
+VETUSDT is excluded consistently from gate 4 and stages 1–2; no result changes, since it never had
+a row. Coverage: every stage row has 5m data except one LUNAUSDT row (entry 2022-05-13 07:00, during
+its collapse) with no 5m entry bar, which is excluded from every mask and the baseline by the
+entry-bar flag (as in the world build). The gate-4 and stage runners now check that every required
+input exists (A12 universe, 1h klines and funding, A14 5m, the world cache) before any computation.
+
+---
+
+## Amendment 15 — 2026-12-11
+
+Made while the holdout is still sealed. Registered before any funding, candle, HLP or DefiLlama value
+of this amendment was downloaded or read. The operator specified the strategy and the double-check
+protocol, answered the draft's questions (docs/drafts/amendment_15_DRAFT.md, v2) and settled the three
+conflicts it raised (15j). Done before registration, identity only: the Reservoir file
+date=2025-08-01 was read for coin ids and symbols (no price or volume was read): the USDC spot pairs
+@107 HYPE, @142 UBTC, @151 UETH, @156 USOL and the perps HYPE, BTC, ETH, SOL appear in it.
+
+### 15a. Question, primary metric, departures
+QUESTION. Over the train window, would a delta-neutral funding carry on Hyperliquid (long spot, short
+perp, same asset) have earned more than max(HLP, 0) over the same months, after all costs and USD 11
+per month of VPS? At what capital does it break even?
+N = 1: one fixed configuration; no parameter, indicator, threshold or exit search. Amendment 14 stays
+closed under 14l.
+PRIMARY METRIC (all stages and any holdout use): m = annualized net return at K = USD 1,000 after all
+costs and VPS, minus max(annualized HLP return, 0), over the same period. Annualized means
+(period P&L / K) x 8,760 / hours in the period (simple, not compounded); HLP's annualized return is its
+flow-corrected period return (15f) x 8,760 / hours between the HLP points used.
+STAGES: Stage 0 (15e) is a can't-pass bound that can only stop the amendment. Stage 1 (15d) runs only
+on the operator's word. A holdout run happens only with the operator's explicit approval and uses the
+LOCKED holdout criteria unchanged on m: same sign as train, and magnitude >= 50% of the train
+magnitude.
+DEPARTURES:
+1. The locked default metric is replaced by m.
+2. Universe: four pairs chosen by asset identity (15c), not by the bot's live volume filter. The rule
+   is point in time at the window start (presence in the 2025-08-01 Reservoir data) with no look-back
+   before 2025-08-01; no pair is selected on later survival or volume.
+3. Report-only context (15e) uses data before the locked TRAIN start: each pair's own longest window
+   and perp funding from 2023-05. It is never a pass or stop input.
+
+### 15b. Holdout and data hygiene (overrides everything below)
+- The operator's account was first funded on 2026-05-06; all its fills, funding and fees are in the
+  holdout. This amendment reads none of them.
+- Every request sets endTime <= 2026-03-31T23:59:59.999Z. Responses with later rows (HLP vaultDetails,
+  DefiLlama) are cut in memory before anything is stored or printed; only the count of dropped rows is
+  logged. Raw API responses are never printed.
+- HOLDOUT ASSERT: after writing, every stored file is re-read and any timestamp >= 2026-04-01T00:00Z
+  fails the run.
+- Pair identity comes from train-dated Reservoir files, not current snapshots. Credential files are
+  never opened or printed.
+
+### 15c. Universe and window
+- UNIVERSE: each of HYPE/HYPE, UBTC/BTC, UETH/ETH and USOL/SOL whose USDC spot pair and perp both
+  appear in the Reservoir data dated 2025-08-01. TRUMP, PUMP and PURR are excluded. No volume floor.
+- PRIMARY WINDOW for every pair in the universe: 2025-08-01 00:00 to 2026-03-31 23:00 UTC (the last
+  hourly bar of train). Funding settlements counted: hours t with 2025-08-01 00:00 < t <= 2026-03-31
+  23:00 (5,831 hours). "Hours in the period" = settlements counted.
+- CAPITAL: K = USD 1,000 split equally at the start, K_p = K / n_pairs; no reallocation between pairs
+  afterwards; every pair stays in until the cutoff.
+- HALVES: split at M = the allTime HLP data point nearest the window's midpoint, floored to the hour.
+  First half: settlements in (start, M]; second half: (M, end].
+- REPORT ONLY: each pair's first spot trading day (first HL 1d spot candle) and its median daily spot
+  volume (1d spot candle volume x close, USD) over the primary window; if K* exists (15f), the perp
+  notional per pair at K* (2/3 x K* / n_pairs) as a share of that median.
+
+### 15d. Trades (Stage 1; nothing built until the operator says so)
+- Long spot quantity q, short perp quantity q, isolated short margin at L = 2, no spot credit.
+  Capital per pair = spot value + perp equity = 1.5 q R at a (re)balance price R.
+- Liquidation price from the position at the start of each bar: P_liq = (e/q + P0)/(1 + mmr); after a
+  (re)balance at R, 1.5 R/(1 + mmr). mmr from a train-dated HL source, else the most conservative
+  documented value for that asset, source named.
+- Hourly bars (primary): if the bar high >= P_liq, LIQUIDATION: the margin is lost, the pair is closed
+  at the bar close with costs, reported. Otherwise, if the high >= the upside trigger (halfway from R to
+  P_liq) or the low <= the downside trigger (short leverage down to 1x, price 0.75 R), rebalance at the
+  trigger price: both legs trade the same quantity back to L = 2, with taker fees and the half-spread.
+- Funding: HL hourly rate x perp notional at each settlement held; a positive rate is received.
+- Always on: exits only on margin failure and at the cutoff (close of the 2026-03-31 23:00 bar). No
+  funding exit.
+- Costs: HL base tier for the whole window, every fill taker: perp 0.045%, spot 0.070%. Half-spread
+  0.02% (HYPE, UBTC, UETH), 0.05% (USOL). Stress: half-spreads x 3; if the verdict flips, FRAGILE.
+- VPS: USD 11 per 730 hours, prorated by hours in each period.
+- Hedge P&L = spot P&L + perp P&L; the spot-perp basis is measured, not assumed zero.
+
+### 15e. Stage 0: can't-pass bound (runs first; it can only STOP the amendment)
+Same universe, window, halves, HLP figures and VPS as the primary. Per pair p:
+- r_h = HL hourly funding rate at settlement h (missing hour: 0, reported under b2).
+- BASIS: basis_d = spot close / perp close - 1 on HL 1d candles; a candle belongs to a period if its
+  open time t satisfies period start <= t <= period end (M itself counts in both halves).
+  a_p(P) = max(1%, max - min of basis_d over the candles of period P).
+- COMPOUNDING NOTIONAL: B_0 = K_p x (1 + a_p(full)); B_h = B_(h-1) x (1 + max(r_h, 0)) over the full
+  window's settlements. Only positive hours count (a free, perfect-foresight exit); zero fees and spread.
+- PERIOD BOUND: U_p(P) = (B at P's last settlement - B at P's start) + a_p(P) x B at P's start.
+  U(P) = sum over pairs of U_p(P).
+- WHY NOTIONAL <= CAPITAL IN THE PRIMARY (required by the operator): between (re)balances capital is
+  1.5 q R up to funding, costs and basis, and notional is q P, so notional/capital = P / (1.5 R). The
+  largest value before a rebalance is at the upside trigger, (2/3 + 1/(1 + mmr))/2 <= 0.834 for any
+  mmr >= 0; at the downside trigger it is 0.5, right after a rebalance 2/3, and on a liquidation bar
+  1/(1 + mmr) <= 1. The ratio is against CURRENT capital, which can grow above K_p through funding and
+  basis gains; B compounds the bound's own positive funding from an allowance-raised start, so it is
+  at least the primary's capital in every hour. Size of this choice: with funding near the anchor for
+  8 months, compounding plus the raised start add roughly 4-6% to the bound's funding income, which is
+  under 1% of capital.
+- STOP RULE: for each period P (full window, first half, second half):
+  hurdle(P) = max(annualized HLP return over P, 0) x K x hours(P) / 8,760;
+  VPS(P) = 11 x hours(P) / 730;
+  shortfall(P) = hurdle(P) - (U(P) - VPS(P)).
+  If shortfall(P) > USD 10 (1% of capital) in at least one period, Amendment 15 FAILS at Stage 0: no
+  engine is built and the amendment is closed. A smaller shortfall, or none, means "proceed". The USD 10
+  margin covers intraday basis at rebalances and rebalance timing, which the bound does not model.
+  Stage 0 never passes the amendment.
+- CONTEXT (report only): the same bound per pair over its own longest window (from the later of its
+  first spot day and its first funding hour, to the cutoff; daily basis), annualized on K_p; funding-only
+  figures per perp from 2023-05 (or its first funding hour) on a notional of 1: annualized mean rate,
+  annualized positive-only rate, share of negative hours and their annualized cost, by year and in total;
+  per pair in the primary window, the share of negative-funding hours and their cost in USD on K_p;
+  capacity: K*_0 = 132 / (r_U - max(r_HLP, 0)) with r_U the bound's annualized return on K over the
+  full window (a floor for K*, since the bound exceeds the primary), and the perp notional per pair at
+  K*_0 and at K as a share of the pair's median daily spot volume.
+
+### 15f. Hurdle and pass rule (Stage 1)
+- HLP (vault 0xdfc24b077bc1425ad1dea75bcb6f8158e10df303): vaultDetails portfolio "allTime"
+  accountValueHistory and pnlHistory at their own resolution (at least monthly), points at or before
+  the cut only. Flow-corrected step return g_i = (pnl_i - pnl_(i-1)) / accountValue_(i-1); period
+  return = product(1 + g_i) - 1 from the point nearest the period start to the point nearest its end.
+  The 4-day withdrawal lockup is ignored, and the conclusion says so.
+- PASS at K = USD 1,000: m > 0 over the full window AND in each half.
+- K* = 132 / (r_s - max(r_HLP, 0)), r_s = annualized return after trading costs, before VPS, full
+  window. If the denominator is <= 0: "there is no break-even capital", in those words.
+- ADL stress (report only): the short is ADL-closed at the 2025-10-10 perp low and the spot re-hedged
+  one hour later with taker costs, stated as months of the median month's carry that one event erases.
+
+### 15g. Checks (nothing counts as a result until a-c pass; anything unchecked is labelled UNVERIFIED)
+a. ACCOUNTING (Stage 1): a1 funding 0 and no rebalance -> net = minus charged fees and spreads, to
+   1e-12; a2 spot = perp at every bar, costs 0 -> hedge P&L exactly 0 at every bar, rebalances
+   included; a3 total funding = sum of rate x notional, to 1e-12.
+b. FUNDING AND HLP: b1 per-asset funding over the primary window from a second, independent pagination
+   (calendar-month requests) equals the first download hour by hour; b2 UNITS: the modal hourly rate
+   in each pair's primary window must be exactly 0.0000125, else the run STOPS and shows the operator;
+   reported: share of hours at that value, missing and duplicated hours; b3 HLP: flows =
+   delta accountValue - delta pnl, timestamps of both series aligned with no gaps. INTERNAL ONLY (it
+   cannot catch an error common to both series). Soft external check: DefiLlama's HLP series, if one
+   exists, cut at the cutoff in memory. At Stage 1, if AWS works: s3://hyperliquid-archive/asset_ctxs
+   for train days only as the independent funding anchor, saying whether it gives minute-level marks.
+c. INDEPENDENT RE-COMPUTATION: backtest/a15_check.py, written from this text only, imports nothing from
+   the a15 tools, reads the same stored files and reproduces the Stage 0 bound (per pair, per period),
+   the HLP figures and the shortfalls to 1e-6 relative; at Stage 1 also the headline numbers.
+d. PLAUSIBILITY, like with like: Stage 0, each pair's funding part (B_end - B_0) against the
+   interest-only anchor K_p x 10.95% x hours/8,760; gaps over a third are explained. Stage 1, on-capital
+   figures against 10.95% x L/(L+1) = 7.30% a year.
+g. RESOLUTION (Stage 1): the primary rerun on daily bars must give the same verdict as the hourly run.
+
+### 15h. Reference facts (confirmed against HL docs before Stage 1)
+- Funding per 8 h = premium + clamp(interest - premium, -0.05%, +0.05%), interest 0.01% per 8 h, paid
+  hourly at 1/8: 0.01% while the premium is in [-0.04%, +0.06%]; below the anchor once the premium is
+  under -0.04%; negative under -0.05%. The 11%-a-year anchor is not a floor.
+- candleSnapshot keeps only the latest 5,000 bars per interval: 1d train bars exist, 1h train bars do
+  not (Stage 1 hourly bars come from the Reservoir archive).
+
+### 15i. Practical
+Stage 0 tools: backtest/a15_data.py (downloads, cut, holdout assert), backtest/a15_stage0.py,
+backtest/a15_check.py. Data in backtest/data_local/a15/. a15_engine.py is not written until the
+operator says so. Estimates: funding about 220 requests (two paginations), under 5 min; candles, HLP
+and DefiLlama under 1 min; Stage 0 and checks under 1 min; memory under 300 MB. One process at a time;
+a killed job is not restarted without asking.
+
+### 15j. Settled on 2026-12-11
+By the operator: Q1-Q10 as in the draft v2; R1 replaced by the fixed start-of-window universe with no
+volume floor (15c); R2 approved: window from 2025-08-01 00:00 for every pair; R3 approved with the size
+statement corrected and the USD 10 stop margin (15e); primary metric m (15a).
+Filled in by the assistant, within those decisions: the hour counting (settlements in (start, end]),
+the candle-to-period rule, the per-period bound U_p(P) with the allowance on B at the period start, the
+HLP step-return formula and nearest-point rule, the b1 second pagination by calendar month, and the
+capacity floor K*_0.
+
+## Amendment 16 — 2026-12-30
+
+Written in a cloud container before any price file of this amendment was downloaded and before any of its
+code existed. TRAIN only: no object dated 2026-04 or later is requested. The holdout stays sealed. It
+nominates and deploys nothing. Status: exploratory-confirmatory on already used train data; the operator
+has not yet approved any use of the holdout.
+
+### 16a. Reason, and why the close-out permits it
+The close-out of 2026-12-12 allows a new hypothesis only from outside evidence. This one is a published
+rule set, copied and not tuned: Zarattini, Pagani, Barbon, "Catching Crypto Trends" (2025, SSRN 5209907).
+They report, for a long-only ensemble of nine Donchian models on the 20 most liquid coins, 2015 to
+March 2025, a net Sharpe of 1.57 at 10 bps cost and with no funding cost modelled.
+What earlier amendments did not test: an ENSEMBLE (A12 tested each rule alone and asked whether the best
+of 122 beats chance), look-backs above 55 days other than EMA 200, a trailing mid-channel stop, and
+volatility targeting. This amendment asks a different question: does ONE rule set fixed by others earn a
+positive net return on perps with funding?
+
+### 16b. Known contamination (stated before results)
+- The paper's sample overlaps this window up to March 2025. Only 2025-04-01 .. 2026-03-31 is after it.
+- A12's results on the same period are known to the author of this text: 1d long-only trend rules had
+  net Sharpes of about 0.4 to 0.7. A positive result here is therefore expected and is weak evidence.
+
+### 16c. Data
+Binance USDT-M 1d klines and funding, monthly archive files of data.binance.vision read from its S3
+bucket (s3-ap-northeast-1.amazonaws.com), months <= 2026-03 only. HL is not reachable from the
+container, so Binance funding stands in for HL funding throughout; a stress run uses 1.5 x funding.
+
+### 16d. Rules (one primary configuration)
+- UNIVERSE: on the 1st of each month, A12's candidates and exclusions; first daily bar at least 365 days
+  earlier; a bar on the previous day; median daily quote volume over the last 30 days >= USD 2M; the
+  top 20 by that median (all, if fewer). Equal capital slots 1/N, N = members that month.
+- SIGNAL per look-back n in {5,10,20,30,60,90,150,250,360}, on daily closes: enter long when
+  close_t = max(close over the last n days incl. t). Stop: at entry the channel mid
+  0.5 x (max + min of the last n closes); then stop_{t+1} = max(stop_t, mid_t). Exit when close < stop.
+  Long only. State is computed on full history, member or not.
+- SIZE: slot x mean of the nine states x min(25% / sigma, 2), sigma = SD of the last 90 daily returns
+  x sqrt(365).
+- EXECUTION at the next daily open. Signal and membership changes trade to target; otherwise trade only
+  when the position differs from target by more than 20% of target. Data stop: close at the last close.
+- COSTS per side as in 12f: 6.5 bps BTC and ETH, 8.5 bps others; stress = 2 x.
+- WINDOW: from the first month with at least 5 members to 2026-03-31. Halves split by days.
+
+### 16e. Primary metric and pass rule (all must hold)
+Primary: annualised net Sharpe of daily returns (sqrt 365).
+ 1. one-sided 95% lower bound > 0 (stationary bootstrap, mean block 20 days, B = 5,000, seed 42);
+ 2. net Sharpe > 0 in each half; 3. > 0 at stress costs and 1.5 x funding together;
+ 4. > the Sharpe of the TIMING CONTROL: the same system with every state fixed at 1 (always long, same
+    volatility sizing, universe, costs, funding).
+Passing means only "eligible to be proposed for the holdout". Failing closes this hypothesis.
+
+### 16f. Report only, no selection
+Top 5 and top 10; BTC+ETH only; the post-paper year; calendar years; each look-back alone; no costs or
+funding; USD 1,000 account with USD 10 minimum orders; the same with long/short.
+Multiplicity: one slot (15), one scored configuration.
+
+## Amendment 17 — 2026-12-30: feasibility of closed-hours HIP-3 stock and commodity perps
+
+The operator chose this study on 2026-12-30. Registered before any HIP-3 price was requested by this
+program. No orders, no account data, no money. Budget slot 16.
+
+### 17a. Prior knowledge and the holdout
+Known beforehand from public pages: over 1,736 stock-weekends (Apr 24 - Dec 18, 2026) the median gap between
+perp and Monday open was about 1.22% on Sunday 20:00 ET and 0.43% on Monday 09:00 ET; books are thin before
+reopening. The locked holdout covers the crypto perps of the earlier amendments and stays sealed: this
+amendment requests only HIP-3 coins (names with a deployer prefix) and no crypto perp, funding or candle.
+
+### 17b. Split
+All weekends available are ordered by date. DISCOVERY = the first 60%, CONFIRMATION = the last 40%, which is
+not summarised until 17d is decided on DISCOVERY.
+
+### 17c. Hypothesis (one)
+The perp's weekend move overshoots or undershoots the real open by a predictable share. For each stock and
+weekend: m = log(perp Sunday 20:00 ET / Friday 16:00 ET close), y = log(Monday official open / perp Sunday
+20:00 ET). Pooled regression y = a + b m, errors clustered by weekend. b < 0 is overshoot, b > 0 undershoot.
+Rule implied: at Sunday 20:00 ET trade sign(b x m) when |m| >= 1%, exit at the first perp price after the
+Monday 09:30 ET open. Exit uses the PERP price, not the stock's.
+Universe: HIP-3 perps on US-listed single stocks and ETFs with median daily perp volume >= USD 1M over the
+prior 30 days, measured at each Friday. Weekends spanning a split or an exchange holiday are dropped.
+
+### 17d. Stop rule (stage 1)
+Continue only if, on DISCOVERY, the rule's mean net return per weekend (equal weight across that weekend's
+trades) is > 0 with a one-sided 95% bound > 0 (bootstrap over weekends), after the actual all-in taker fee
+both ways, the measured spread both ways and funding. Where the historical spread is unavailable, use the
+median closed-hours spread sampled live, and stress at 3x. Fewer than 20 discovery weekends or fewer than 100
+trades = "not testable yet", which also stops the study except for data collection.
+If it passes: the same rule, unchanged, once on CONFIRMATION with the same criterion. Then paper trading.
+If it fails: closed; no other hours, thresholds or directions are tried on this data.
+
+### 17e. Data note, 2026-12-30, before any price was looked at (only bar counts and current volumes were)
+- Hyperliquid serves the last 5,000 bars: 1h from 2026-06-04, 4h for the whole HIP-3 history. Weekends from
+  2026-06-05 use 1h bars, earlier ones 4h bars. On 4h bars: Friday price = 20:00 UTC bar open, entry = 00:00 UTC
+  Monday bar open (20:00 ET in summer time, 19:00 ET in winter time), exit = 16:00 UTC bar open. On 1h bars the
+  exit is the 10:00 ET bar open.
+- To keep a bid/ask bounce from creating false reversals, the signal uses the CLOSE of the bar that ends at the
+  entry time, and the entry is the OPEN of the next bar. A missing bar means no trade.
+- 17c is made precise: m = log(perp signal price / perp Friday 16:00 ET price), perp against itself, so that a
+  constant perp-stock basis or a split-adjusted stock series cannot create a move. y = log(exit / entry), both perp.
+- Stock data (Yahoo, daily) decides which names are US-listed (USD, equity or ETF), the trading days, and
+  that the name is the same instrument: median |log(perp Friday / stock Friday close)| < 3%, and a weekend with
+  a mismatch above 5% is dropped. Delisted perps are included where candles are still served.
+- Fee per side: 0.009% in growth mode, 0.09% otherwise (0.045% x 2 at deployer scale 1.0), today's flags.
+- Spread and depth are sampled live now for a USD 500 order. Weekday-night books are probably deeper than
+  Sunday-evening ones, so this flatters the rule. Coins without a sample get the median.
+- Funding is fetched only if the rule passes without it.

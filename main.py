@@ -27,7 +27,7 @@ from monitoring.stop_loss_enforcer import StopLossEnforcer
 from notifications.telegram import (
     notify_startup, notify_shutdown, notify_daily_summary, notify_critical_error
 )
-from self_review.claude_review import run_weekly_review
+from monitoring.performance import run_weekly_report
 
 
 # Setup logging
@@ -112,7 +112,10 @@ class Solvira:
                     if self.order_manager.positions:
                         assets = list(self.order_manager.positions.keys())
                         current_prices = self.get_current_prices(assets)
-                        self.order_manager.manage_open_positions(current_prices)
+                        # Logged as the exit decision timestamp only.
+                        prices_time_ms = int(time.time() * 1000)
+                        self.order_manager.manage_open_positions(
+                            current_prices, prices_time_ms=prices_time_ms)
                     # Bug D: periodic reconcile runs INSIDE the same state_lock so
                     # it can never overlap an in-flight entry/close (which would
                     # corrupt state). It is gated to RECONCILE_INTERVAL_MIN.
@@ -282,9 +285,9 @@ class Solvira:
 
     def _weekly_review_job(self):
         try:
-            run_weekly_review()
+            run_weekly_report()
         except Exception as e:
-            logger.exception(f"Weekly review failed: {e}")
+            logger.exception(f"Weekly report failed: {e}")
     
     def _daily_snapshot_job(self):
         try:

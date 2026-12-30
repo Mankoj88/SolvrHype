@@ -123,10 +123,9 @@ class TestBug15TelegramMarkdown:
     def test_special_chars_in_asset_name(self, mock_post):
         from notifications.telegram import notify_daily_summary
         stats = {
-            "date": "2025-01-01", "total_trades": 1, "wins": 1, "losses": 0,
-            "win_rate": 1.0, "pnl_usd": 5.0, "pnl_pct": 1.0,
+            "date": "2025-01-01", "positions_count": 1, "net_pnl_usd": 5.0,
             "capital": 500, "usdt_wallet": 0,
-            "top_trade": {"asset": "k_PEPE*test", "pnl_pct": 5.0},
+            "positions": [{"asset": "k_PEPE*test", "net_pnl_usd": 5.0, "logged_rows": 1}],
         }
         # Must not raise — HTML mode (Bug #15 fix) doesn't choke on _ * [ ]
         notify_daily_summary(stats)
@@ -144,8 +143,10 @@ class TestDailySummaryFormat:
     def test_daily_summary_renders(self, mock_post):
         from notifications.telegram import notify_daily_summary
         stats = {
-            "date": "2025-05-08", "total_trades": 3, "wins": 2, "losses": 1,
-            "win_rate": 0.667, "pnl_usd": 12.50, "pnl_pct": 2.5,
+            "date": "2025-05-08", "positions_count": 2, "net_pnl_usd": 12.50,
+            "positions_on_logged_pnl": 1,
+            "positions": [{"asset": "BTC", "net_pnl_usd": 15.0, "logged_rows": 0},
+                          {"asset": "ETH", "net_pnl_usd": -2.5, "logged_rows": 2}],
             "capital": 500.0, "usdt_wallet": 25.0,
         }
         notify_daily_summary(stats)
@@ -153,6 +154,8 @@ class TestDailySummaryFormat:
         text = mock_post[0]["text"]
         assert "Daily Summary" in text
         assert "12.50" in text or "$12.50" in text
+        assert "Win Rate" not in text
+        assert "1/2 on logged" in text
 
 
 # -----------------------------------------------------------------------------

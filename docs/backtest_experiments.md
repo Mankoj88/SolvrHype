@@ -2153,3 +2153,281 @@ Sharpe, H1, H2 and stress are annualised net Sharpes; DSR is reference only; plc
 **Status (12l).** Slot 13 is spent. The program's count of scored variants is 134. No candidate, no
 nomination; the holdout stays sealed. Files (not tracked): `backtest/output/a12/report.txt`,
 `report.json`, `power_block.txt`, `runs/`, `placebo/`.
+
+## Amendment 14 — run log (2026-12-11)
+
+Pre-outcome steps only; no combination's expectancy, take-profit rate or P&L has been computed for
+reading. Registration: e6960f8 (amendment text), a221bfc (data note 14p).
+
+DATA (14c). 5m download by the operator: 92/93 symbols over REST, SXPUSDT from the Binance archive
+(14p); 6,255,154 of 6,262,560 planned bars. Timestamps at/after 2026-04-01: 0. Duplicates: 0. OHLC
+violations and non-positive prices: 0. Missing bars: 7,406 (0.118%), all LUNAUSDT after its May-2022
+collapse (longest gap 37,030 min), handled by the registered data-stop rule. 5m aggregated to 1h vs
+A12's 1h klines: 521,262 complete hours compared; 41 price cells differ by more than 1e-9, almost all
+on 2024-10-28 20:00–21:59 UTC across 12 coins (worst: WIFUSDT high, 4.56%), plus 2022-05-28 17:00
+opens (APE, NEAR, ZIL; ≤ 2.1 bps) and SOL 2023-11-10 15:00 high (0.30%). Reported, not altered: 1h
+signals use A12's 1h klines and barrier paths use 5m, as registered.
+
+WORLD. 488,672 member coin-bars inside E (1 without a 5m entry bar), 119 condition columns
+(49 registered + 70 veto-only neighbours).
+
+GATE 1 (causality), 20 cuts x (5 sampled symbols + BTC). Run 1: 3 differences, all one BTCUSDT trade
+(entry 2022-12-28 17:00) whose 7-day time stop fell exactly on the cut 2023-01-04 17:00: the full data
+exits at the open of the bar opening at the cut; truncated data excludes that bar by construction and
+records a data stop at the same exit time. A fault in the gate's comparison (exit <= cut instead of
+exit < cut), not look-ahead in the engine; fixed in the gate. Run 2 (same seed and cuts): 1,283,798
+condition rows and 1,282,683 closed outcomes compared, 0 failures. PASS.
+GATE 2 (barrier unit tests, backtest/tests/test_a14_engine.py): 13 passed. PASS.
+GATE 3 (accounting): every identity error <= 3.5e-15 (threshold 1e-12). PASS.
+GATE 4 (null world): not run; see the operator's decision on its two clauses.
+
+EFFECTIVE N (14d, entry-set overlap only): Li–Ji M_eff = 1,201 of 1,776 non-empty sampled
+combinations (2,000 drawn, seed 20261211) over 335,311 stage-1 coin-bars; about 46,000 if scaled to
+N = 68,200. Reported only.
+
+DISCLOSURES. (1) While timing the world build on BTCUSDT, SOLUSDT and SXPUSDT, the counts of exit
+types over all their coin-bars (both stages, unconditional, before costs) were printed: 36,329
+take-profit, 54,378 stop, 534 time, 31 cutoff exits. No combination or baseline statistic was printed.
+(2) The screen was timed on 3,000 random combinations of the real world; its statistics were
+discarded unread.
+
+GATE 4 PRE-CHECK (2026-12-11, before any registered seed). A smoke run of the gate-4 pipeline (2
+coins, the first 40 combinations, 10 null seeds, written to a scratch folder) failed clause 1: pooled
+z mean −0.91, SD 2.87, 77.5% with |z| > 2. Diagnosis on null-world BTC: the null paths are iid by
+hour (lag-1 autocorrelation of 1h returns −0.0006, of |r| −0.0044); over 20 seeds, combination
+take-profit rates against the PLAIN unconditional stream show no bias (t between −0.8 and +1.6 for
+own-path and foreign-path signals). The bias comes from the coin-month MATCHED baseline (14e, Q7):
+a combination's trade count in a coin-month depends on signals produced by that month's realized
+path, and the same path sets the month's baseline outcome, so the matched baseline is biased even
+when signals carry no information (trend-following combinations below it, contrarian ones above).
+Gate 4 is not run until the operator decides on the baseline.
+GATE 4 SMOKE WITH THE 14r BASELINE (same 2 coins, 40 combinations, 10 null seeds, scratch folder):
+pooled z mean −0.161, SD 0.681, share |z| > 2 0.00%; clause 1 max |z| 1.957 vs bar 3.227; no BH
+discovery in any seed. No bias. SD < 1 because the baseline contains the combination's own coin-bars
+(positively correlated errors, variances added): conservative, not biased. Registered gate 4 handed to
+the operator's terminal.
+GATE 4 FIRST ATTEMPT (operator's terminal): stopped at start-up on a missing VETUSDT 5m file; nothing
+computed, no output written (backtest/output/a14 holds no gate-4 file). Cause and fix in note 14s;
+pre-flight now passes (93 symbols, 280 inputs).
+GATE 4 (null world, 14q; operator's terminal, seeds 0-4 and 5-9, pre-flight 93 symbols / 280 inputs,
+about 7.5 min per seed). Seeds' eligible combinations (>= 300 trades): 43,159-43,777; BH discoveries
+per seed: 0,0,0,0,0,0,0,0,0,0. Evaluated from the saved per-seed files (python -m backtest.a14_run
+gate4eval): M = 41,871 combinations with >= 300 trades in all 10 seeds; Bonferroni bar
+Phi^-1(1 - 0.05/(2 x 41,871)) = 4.857. Clause 1: max |pooled z| 3.692 <= 4.857, PASS. Clause 2: 0 of 10
+seeds with a discovery (<= 3), PASS. Report only: pooled z mean +0.058, SD 0.943, share |z| > 2 3.41%.
+GATE 4: PASS. All four engine gates passed; real outcomes may now be read.
+
+DETECTION TABLE (14j), stage 1 at the real trade counts, written to backtest/output/a14/
+detection_stage1.txt BEFORE any stage-1 outcome was printed (python -m backtest.a14_run detect; screen
+68,200 combinations in 224 s). Combinations with >= 300 trades: 37,141; trades per such combination
+p10 425, median 1,389, p90 5,405. Design effect (week clustering, 500 sampled): median 2.02 (p10 1.37,
+p90 3.05). Stage-1 bar z = 4.68. Take-profit-first rate needed (against 43.4%): 300 trades 62.4%; 425
+59.4%; 1,389 52.2%; 2,000 50.8%; 5,405 47.9%. Power at the median count: true 46% 0%, 48% 1%, 50% 12%,
+52% 45%. Stage-2 bar (Holm over 20) z = 2.81.
+
+STAGE 1 (14f with 14r), [2020-09-01, 2024-07-01) — python -m backtest.a14_run stage1. Plain baseline
+(335,311 member coin-bars): net -26.66 bp per bar, take-profit-first 38.06%. Of 68,200 combinations,
+37,141 have >= 300 trades. Smallest p 2.7e-05 (t 4.04) vs the BH single-discovery threshold
+0.10/68,200 = 1.47e-06 (z 4.68): condition 1 (BH) 0. For context only: condition 2 holds for 894,
+conditions 2-4 for 220; t over eligible combinations mean +0.26, SD 1.10, 5.06% above 2, 77 above 3
+(highly overlapping combinations; the gate-4 null gave a max |z| of 3.69 on 41,871). Best by p:
+#26250 adx<20@1h & macd_x3 & vz>1.5 & btc24h>=3, 364 trades, net +45.8 bp, TP 52.7% vs break-even
+43.6%, t 4.04 — below the bar. STAGE 1 PASS: 0; kept: 0.
+STAGE 2 (14g): no candidate to check. Weekly reporting (14i), the coin-selection/timing split (14r.3)
+and the 2024-10-28 exclusion (14q) apply only to surviving candidates: none.
+RESULT: NEGATIVE. Stop rule 14l applies: the indicator-combination hypothesis is closed for this
+geometry (stop -2%, take-profit +3%, 7-day time stop, long only) on these markets; no new indicators,
+thresholds or exits on this data without a new amendment. The holdout stays sealed (not read, not
+spent). Budget slot 14 used.
+
+---
+
+## Amendment 15 — Stage 0 (can't-pass bound) — 2026-12-11
+
+Registered as commit dc66a2f before any A15 data was read. Train only; holdout sealed (not read, not
+spent). No account data read. Tools: backtest/a15_data.py, a15_stage0.py, a15_check.py (no engine).
+
+DATA (python -m backtest.a15_data, 10.5 min, over the 5-min estimate because of the API weight limit):
+HL funding HYPE 11,558 h from 2024-12-05, BTC/ETH/SOL 24,750 h each from 2023-05-12, all to
+2026-03-31 23:00; 1d candles (perps; spot @107/@142/@151/@156), 0 rows dropped by the cut; HLP
+vaultDetails allTime 105 points, 20 dropped by the cut in memory, 85 kept (14-day spacing); DefiLlama:
+no pool with project ~hyperliquid and symbol HLP, so the soft external check is unavailable. Holdout
+assert PASS (17 files), re-run independently by a15_check: PASS.
+
+UNIVERSE (15c): HYPE/HYPE, UBTC/BTC, UETH/ETH, USOL/SOL all present in Reservoir 2025-08-01; K_p = 250.
+WINDOW: settlements in (2025-08-01 00:00, 2026-03-31 23:00] = 5,831 h. Midpoint 2025-11-30 11:30;
+nearest HLP point 2025-11-26 23:44 -> M = 2025-11-26 23:00. Half 1: 2,831 h; half 2: 3,000 h.
+
+HLP (15f; points nearest each boundary; flow-corrected): full 2025-08-06 -> 2026-03-18, +19.22%,
+annualized +31.32%; half 1 -> 2025-11-26, +10.82%, ann. +35.27%; half 2, +7.58%, ann. +24.71%.
+b3 (internal only): both series at all 85 points, max spacing 14.01 d, CONSISTENT.
+
+CHECKS: b1 monthly re-pagination identical hour by hour for all four perps (a first run reported
+False from an index-resolution bug in the comparison; the data had 0 differences; fixed, re-run).
+b2 modal rate exactly 0.0000125 for all four; share of hours at it HYPE 73.8%, BTC 58.3%, ETH 53.5%,
+SOL 39.8%; 0 missing, 0 duplicated hours. c PASS (bound per pair and period, HLP, shortfalls, verdict
+reproduced to 1e-6). d funding part / interest-only anchor (18.22 USD on K_p): HYPE 1.24, BTC 0.80,
+ETH 0.80, SOL 0.61 — SOL's gap over a third is its funding regime: 35.9% negative hours (removed by
+the bound) and only 39.8% at the anchor.
+
+BOUND per pair (USD on K_p = 250; basis allowance a = 1% floor in every period, every pair):
+            full    half1   half2
+  HYPE     25.17    15.40   12.43
+  UBTC     17.08    11.44    8.25
+  UETH     17.05    10.66    9.00
+  USOL     13.63     9.89    6.34
+STOP RULE (15e):     U      VPS    U-VPS   max(HLP,0)xK   shortfall
+  full             72.93   87.87  -14.93       208.49      +223.42  > 10 -> STOP
+  half 1           47.39   42.66    4.73       113.97      +109.24  > 10 -> STOP
+  half 2           36.02   45.21   -9.19        84.61       +93.80  > 10 -> STOP
+(U annualized on K: 10.96% / 14.66% / 10.52%; hurdle 31.32% / 35.27% / 24.71%.)
+VERDICT: STOPPED. Amendment 15 FAILS at Stage 0 in all three periods; no engine is built and the
+amendment is closed. Even with free perfect-foresight exits from negative hours, zero fees and
+spreads and a basis allowance, the carry earned about a third of HLP, and at K = 1,000 the VPS alone
+exceeds the full-window bound.
+
+CONTEXT (report only):
+- Capacity: r_U - max(r_HLP, 0) < 0, so there is no break-even capital even for the bound.
+- Median daily spot volume in the window: HYPE 97.2 M, UBTC 59.0 M, UETH 23.3 M, USOL 11.4 M USD;
+  first spot days 2024-11-29, 2025-02-03, 2025-03-26, 2025-05-10.
+- Own longest windows (annualized on K_p): HYPE 32.74% (from 2024-12-05, a 1.79%); USOL 9.94%
+  (a 1.08%); UETH 92.54% and UBTC 594,041% are not meaningful: their allowance is set by listing-day
+  spot prints (UBTC spot up to 83x the perp on 11 days 2025-02-03..13; UETH one day at 2025-03-26).
+- Funding-only, notional 1, annualized mean / positive-only / negative-hour share / their cost:
+  HYPE all 24.89% / 25.87% / 4.9% / -0.99% (2025 22.07%, 2026 Q1 8.58%); BTC all 15.36% / 16.85% /
+  11.4% / -1.49% (2025 10.63%, 2026 Q1 3.54%); ETH all 15.42% / 17.20% / 12.7% / -1.78% (2025 8.53%,
+  2026 Q1 4.21%); SOL all 13.54% / 18.88% / 22.9% / -5.34% (2025 5.31%, 2026 Q1 -7.76%).
+- Primary window negative hours and their cost on K_p: HYPE 7.2% / -2.41, UBTC 15.2% / -1.91,
+  UETH 15.2% / -2.25, USOL 35.9% / -11.16 USD.
+
+b1 note (2026-12-12): the comparison fix in a15_stage0.py was made before its first commit. Old:
+A = f.loc[present, "rate_str"]; Bb = fb.rate_str.reindex(g).dropna(); b1_ok = A.index.equals(Bb.index)
+and (A == Bb).all() — False only because the two indexes had different time resolutions (us vs ns).
+New: both series reindexed to the settlement grid; b1_ok = same presence and equal values. Sensitivity:
+in a temporary copy, ETH 2025-12-15 13:00 changed from 0.0000125 to 0.0000126 in the monthly
+pagination; the fixed check flagged exactly that hour and nothing else (stage-0 run on the copy: ETH
+b1 False, the other three True). The copy was deleted. The same test is now
+python -m backtest.a15_check --selftest-b1 (PASS); the independent b1 recheck finds 0 differing hours.
+
+---
+
+## Close-out — 2026-12-12
+
+- DIRECTIONAL RESEARCH IS CLOSED. Ten event studies, A12 (122 technical systems) and A14 (68,200
+  indicator combinations) found no edge. Live trading from 2026-05-06 to 2026-11-14 lost USD 48.31 of
+  USD 129.39 deposited (operator's figures).
+- FUNDING CARRY (A15) IS CLOSED AT STAGE 0. At K = USD 1,000 even the best-case bound (10.96% a year:
+  perfect-foresight exits from negative hours, zero fees and spreads, a basis allowance) did not cover
+  the VPS over the full window, and it earned about a third of HLP's return over the same months
+  (31.32% a year).
+- NO RESEARCH IS OPEN. The holdout (2026-04-01 onward) has never been used for a test and stays
+  sealed; the earlier partial exposure is recorded in the breach note (prereg, "Holdout log —
+  2026-12-11"). Any future hypothesis must come from outside evidence, not from further searching this
+  train data, and needs a new pre-registered amendment.
+- The live bot was stopped by the operator on 11 December 2026.
+
+---
+
+## Amendment 16 — published Donchian trend ensemble: FAIL (2026-12-30)
+
+Registered in 29fbdb8 before any data or code; engine and gates committed before the real run. TRAIN only,
+holdout not read. Data: 441 symbols, 471,042 daily bars, 616,217 funding rows, 0 rows at/after 2026-04-01.
+The archive starts in 2020-01, so with the 365-day rule the window is 2021-02-01 .. 2026-03-31 (1,885 days,
+111 symbols ever a member). 1.8% of symbol-days have no funding record and count as zero.
+
+GATES: causality 0 mismatches in 150 cuts; scrambled future prices change no past return; zero state gives
+zero P&L and the accounting identity is asserted daily; null world (12 seeds) mean Sharpe -0.057, SE 0.134.
+
+RESULT (16e): net Sharpe +0.522, 3.7% a year, volatility 7.5%, max drawdown 14.0%.
+| condition | value | met |
+|---|---|---|
+| 1 one-sided 95% lower bound > 0 | -0.317 (P(Sharpe <= 0) = 0.158) | no |
+| 2 both halves > 0 | +0.068 / +0.916 | yes |
+| 3 stress costs and funding > 0 | +0.391 | yes |
+| 4 above the always-long timing control | +0.522 vs +0.328 | yes |
+VERDICT: FAIL. The hypothesis is closed under 16e; nothing is proposed for the holdout.
+
+INDEPENDENT CHECK: a second script written from 16d without importing the engine, rebalancing fully every
+day instead of using the 20% band, gives Sharpe +0.509; daily returns correlate 0.9997 with the engine's.
+
+REPORT ONLY:
+```
+window 2021-02-01 2026-03-31 1885 days; symbols 111 missing funding share 0.0177
+PRIMARY                           sharpe=+0.522 cagr=0.037 vol=0.075 mdd=0.140 gross=0.081 turn_yr=4.098 cost_yr=0.003 fund_yr=-0.013
+  bootstrap 5% / 50% / 95%: [-0.317  0.507  1.317]  P(Sharpe<=0) 0.1584
+half1                             sharpe=+0.068 cagr=0.002 vol=0.069 mdd=0.140
+half2                             sharpe=+0.916 cagr=0.073 vol=0.080 mdd=0.096
+stress 2x cost, 1.5x funding      sharpe=+0.391 cagr=0.027 vol=0.075 mdd=0.150 gross=0.081 turn_yr=4.099 cost_yr=0.007 fund_yr=-0.020
+timing control (always long)      sharpe=+0.328 cagr=0.045 vol=0.189 mdd=0.250 gross=0.259 turn_yr=1.899 cost_yr=0.002 fund_yr=-0.020
+PASS: {'c1': np.False_, 'c2': np.True_, 'c3': np.True_, 'c4': np.True_}
+--- report only
+after paper 2025-04..2026-03      sharpe=-0.323 cagr=-0.019 vol=0.056 mdd=0.068
+  control same period             sharpe=-0.372 cagr=-0.090 vol=0.201 mdd=0.250
+2021                              sharpe=+0.981 cagr=0.098 vol=0.100 mdd=0.071
+  control                         sharpe=+1.078 cagr=0.211 vol=0.195 mdd=0.132
+2022                              sharpe=-1.339 cagr=-0.044 vol=0.033 mdd=0.047
+  control                         sharpe=-1.054 cagr=-0.177 vol=0.171 mdd=0.187
+2023                              sharpe=+1.691 cagr=0.136 vol=0.077 mdd=0.078
+  control                         sharpe=+1.777 cagr=0.359 vol=0.182 mdd=0.137
+2024                              sharpe=+0.794 cagr=0.072 vol=0.093 mdd=0.090
+  control                         sharpe=+0.750 cagr=0.135 vol=0.193 mdd=0.183
+2025                              sharpe=-0.500 cagr=-0.032 vol=0.061 mdd=0.052
+  control                         sharpe=-0.383 cagr=-0.092 vol=0.199 mdd=0.173
+2026                              sharpe=-2.664 cagr=-0.069 vol=0.027 mdd=0.027
+  control                         sharpe=-1.723 cagr=-0.304 vol=0.199 mdd=0.145
+no cost, no funding               sharpe=+0.736 cagr=0.054 vol=0.075 mdd=0.126 gross=0.081 turn_yr=4.097 cost_yr=0.000 fund_yr=0.000
+look-back 5 alone                 sharpe=+0.327 cagr=0.028 vol=0.100 mdd=0.186 gross=0.111 turn_yr=17.721 cost_yr=0.014 fund_yr=-0.014
+look-back 10 alone                sharpe=+0.788 cagr=0.070 vol=0.091 mdd=0.124 gross=0.095 turn_yr=8.992 cost_yr=0.007 fund_yr=-0.014
+look-back 20 alone                sharpe=+0.822 cagr=0.071 vol=0.089 mdd=0.102 gross=0.084 turn_yr=4.765 cost_yr=0.004 fund_yr=-0.013
+look-back 30 alone                sharpe=+0.747 cagr=0.063 vol=0.086 mdd=0.108 gross=0.078 turn_yr=3.400 cost_yr=0.003 fund_yr=-0.013
+look-back 60 alone                sharpe=+0.430 cagr=0.035 vol=0.089 mdd=0.165 gross=0.080 turn_yr=2.164 cost_yr=0.002 fund_yr=-0.013
+look-back 90 alone                sharpe=+0.304 cagr=0.023 vol=0.086 mdd=0.216 gross=0.076 turn_yr=1.667 cost_yr=0.001 fund_yr=-0.013
+look-back 150 alone               sharpe=+0.268 cagr=0.020 vol=0.087 mdd=0.208 gross=0.074 turn_yr=1.266 cost_yr=0.001 fund_yr=-0.013
+look-back 250 alone               sharpe=+0.118 cagr=0.006 vol=0.075 mdd=0.183 gross=0.064 turn_yr=0.922 cost_yr=0.001 fund_yr=-0.012
+look-back 360 alone               sharpe=+0.326 cagr=0.021 vol=0.073 mdd=0.168 gross=0.063 turn_yr=0.770 cost_yr=0.001 fund_yr=-0.012
+long/short                        sharpe=+0.250 cagr=0.019 vol=0.090 mdd=0.149 gross=0.121 turn_yr=8.899 cost_yr=0.007 fund_yr=-0.012
+top 10                            sharpe=+0.484 cagr=0.037 vol=0.082 mdd=0.169 gross=0.097 turn_yr=4.488 cost_yr=0.004 fund_yr=-0.012
+  top 10, USD 1000, min order 10  sharpe=+0.398 cagr=0.031 vol=0.086 mdd=0.202 gross=0.096 turn_yr=2.196 cost_yr=0.002 fund_yr=-0.012
+top 5                             sharpe=+0.265 cagr=0.020 vol=0.091 mdd=0.199 gross=0.117 turn_yr=5.060 cost_yr=0.004 fund_yr=-0.018
+  top 5, USD 1000, min order 10   sharpe=+0.270 cagr=0.021 vol=0.091 mdd=0.200 gross=0.117 turn_yr=3.737 cost_yr=0.003 fund_yr=-0.018
+BTC+ETH                           sharpe=+0.455 cagr=0.049 vol=0.122 mdd=0.170 gross=0.180 turn_yr=6.713 cost_yr=0.004 fund_yr=-0.027
+  control BTC+ETH                 sharpe=+0.370 cagr=0.063 vol=0.245 mdd=0.374 gross=0.423 turn_yr=0.779 cost_yr=0.001 fund_yr=-0.041
+  BTC+ETH after paper             sharpe=+0.012 cagr=-0.004 vol=0.106 mdd=0.143
+  BTC+ETH USD 1000 min 10         sharpe=+0.455 cagr=0.049 vol=0.122 mdd=0.169 gross=0.180 turn_yr=6.671 cost_yr=0.004 fund_yr=-0.027
+top 20, USD 1000, min order 10    sharpe=+0.507 cagr=0.033 vol=0.069 mdd=0.121 gross=0.064 turn_yr=0.913 cost_yr=0.001 fund_yr=-0.012
+contribution top/bottom: {'LTCUSDT': -0.013, 'BCHUSDT': -0.009, 'CRVUSDT': -0.007, 'BNBUSDT': 0.026, 'ETCUSDT': 0.027, 'ADAUSDT': 0.036} positive share 0.45
+beta to control 0.31, alpha/yr 0.020, IR +0.43
+```
+Look-backs 10 to 30 alone read 0.75 to 0.82. That is a pick after the fact among nine and gives no status.
+Budget slot 15 used.
+
+---
+
+## Amendment 17 — closed-hours HIP-3 stock perps: FAIL at stage 1 (2026-12-30)
+
+Registered in 2f16afe, data note before outcomes, study code committed before the run. No orders, no money.
+373 HIP-3 perps, 218 names matching a US ticker, 98 ever above the volume floor; 49 usable weekends.
+```
+dropped as another instrument: ['xyz:GOLD', 'xyz:SNDK', 'xyz:SKHX', 'xyz:JPY', 'xyz:CL', 'xyz:SNXX', 'flx:GOLD', 'hyna:BTC', 'hyna:ETH', 'km:GOLD', 'cash:GOLD', 'cash:WTI', 'io:SNDK', 'io:SKHX']
+weekends 49; discovery 29 (2025-11-28..2026-07-24), confirmation 20 (unread); rows 1702, discovery rows 778, coins 63
+b = -0.2832 (se 0.1533, t -1.85); intercept +35.4 bp
+median cost bp round trip: fee 1.8 spread 1.7
+RULE {'trades': 345, 'weekends': 26, 'gross_bp': np.float64(12.94), 'net_bp': np.float64(7.74), 'lo95_bp': np.float64(-43.42), 'hi95_bp': np.float64(62.57), 'win': np.float64(0.5)}
+3x spread {'trades': 345, 'weekends': 26, 'gross_bp': np.float64(12.94), 'net_bp': np.float64(2.9), 'lo95_bp': np.float64(-48.31), 'hi95_bp': np.float64(57.83), 'win': np.float64(0.5)}
+FAIL
+```
+VERDICT: FAIL. The rule's mean net result is +7.7 bp a weekend, but the one-sided 95% bound is -43 bp and only
+half the weekends are positive. Funding was not fetched (17e). CONFIRMATION (20 weekends) was never summarised.
+Closed under 17d: no other hours, thresholds or directions on this data.
+
+CHECK: a second script (backtest/a17_check.py) reproduces 778 rows, b -0.2832, 345 trades and +7.74 bp.
+SENSITIVITY: the instrument check dropped SNDK, whose Yahoo closes do not match the perp. With SNDK kept the
+mean is -11.3 bp, so the sign itself rests on one coin's exclusion.
+POWER: weekend results are noisy (worst -238 bp, best +349 bp); only an edge above roughly 55 bp a weekend could
+have been shown. This rejects a strong edge, not a small one.
+
+HOLDOUT DISCLOSURE: the ticker match also picked crypto perps on the hyna deployer, because names such as BTC
+and ETH are also US ETF tickers. Their HIP-3 candles after 2026-04-01 were downloaded (1d for 11 coins, 1h and
+4h for BTC and ETH) against 17a. The code compared BTC's and ETH's Friday prices with the ETF closes and dropped
+both; no price, return or statistic of theirs was printed or used. The files were deleted. No standard crypto
+perp was requested. Budget slot 16 used.
