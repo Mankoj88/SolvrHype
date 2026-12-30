@@ -1,5 +1,5 @@
 [Unit]
-Description=Solvira paper portfolio — carry + momentum, simulated fills, no real money
+Description=Solvira paper trading, several strategies, simulated fills, no real money
 Wants=network-online.target
 After=network-online.target
 
@@ -11,4 +11,4 @@ WorkingDirectory=/home/solvr/solvira
 EnvironmentFile=-/home/solvr/solvira/.env.paper
 ExecStart=/home/solvr/solvira/venv/bin/python scripts/paper_portfolio.py
 Nice=10
-TimeoutStartSec=45min
+TimeoutStartSec=90min
