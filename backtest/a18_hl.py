@@ -34,7 +34,7 @@ def spreads():
 def main(k):
     P = e.Panel("hk", "hf", start="2023-05-01")
     keep = np.array([not exclusion_reason(n.split("#")[0] + "USDT") for n in P.names])
-    P.qv[:, ~keep] = np.nan
+    P.qv = np.where(keep, P.qv, np.nan)
     if k == "s1":
         mem = P.universe(min_med=2.5e5)
         W = e.s1_target(P, mem)

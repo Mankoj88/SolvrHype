@@ -2531,3 +2531,62 @@ beta to BTC -0.014
 
 ```
 Budget slots 17-19 used.
+
+### Amendment 18, stage 2: Hyperliquid (2026-12-30)
+
+1,514,966 hourly funding rows, 162 coins. S2 FAILS (net Sharpe -0.54, -13% a year, correlation with Binance 0.03): closed.
+S1 meets the three registered conditions (+0.456; USD 1,000 account +0.028; correlation 0.64), but the letter of that rule
+was too weak: the USD 1,000 account made 0.4% a year, USD 4, against USD 132 of VPS, with a 31% drawdown. S1 as registered is
+therefore NOT recommended for real money and not proposed for the holdout. That is stated here although the rule says PASS.
+
+DIAGNOSTICS (a18_diag.py, after the fact, nothing selected), 2024-01..2026-03, net Sharpe:
+Binance own universe +1.35; Binance restricted to coins Hyperliquid listed at the time +1.10; Hyperliquid prices with the
+signal taken from BINANCE funding +0.79; Hyperliquid as registered +0.46. On the same coin and day Hyperliquid funding is
+0.029% a day on average against 0.005% on Binance. Shorting what is expensive on Hyperliquid collected 19 to 20% a year of
+funding and lost 14 to 39% on price. Of Binance's advantage, part is coins that Hyperliquid does not list.
+```
+members without funding record: 0.0000
+===== s1 Hyperliquid 2024-01-01 2026-03-31 821 days; slip bp [0.54 1.67]
+PRIMARY                           sharpe=+0.456 ann=+0.070 vol=+0.153 mdd=+0.296 price=-0.004 fund=+0.093 cost=-0.020 turn=+33.163  boot 5% -0.99 P(<=0) 0.314
+Binance, same days                sharpe=+1.349 ann=+0.269 vol=+0.199 mdd=+0.207  correlation 0.642
+one account USD 1000, min order 10sharpe=+0.028 ann=+0.004 vol=+0.150 mdd=+0.306 price=-0.072 fund=+0.089 cost=-0.012 turn=+20.663  worst intraday -0.184
+one account USD 1000, min order 0 sharpe=+0.373 ann=+0.056 vol=+0.151 mdd=+0.284 price=-0.018 fund=+0.096 cost=-0.022 turn=+36.293  worst intraday -0.200
+one account USD 300, min order 10 sharpe=+0.412 ann=+0.052 vol=+0.126 mdd=+0.139 price=-0.004 fund=+0.060 cost=-0.004 turn=+6.793  worst intraday -0.115
+CONDITIONS [True, True, True] STAGE 2: PASS
+--- report only
+stress slip 5bp + 1 day late      sharpe=+0.285 ann=+0.043 vol=+0.152 mdd=+0.304 price=-0.015 fund=+0.090 cost=-0.032 turn=+33.130
+USD 1000 2024 Q1                  sharpe=-1.565 ann=-0.241 vol=+0.154 mdd=+0.114
+USD 1000 2024 Q2                  sharpe=-5.098 ann=-0.520 vol=+0.102 mdd=+0.124
+USD 1000 2024 Q3                  sharpe=-4.046 ann=-0.470 vol=+0.116 mdd=+0.137
+USD 1000 2024 Q4                  sharpe=+4.203 ann=+0.680 vol=+0.162 mdd=+0.033
+USD 1000 2025 Q1                  sharpe=+2.677 ann=+0.594 vol=+0.222 mdd=+0.074
+USD 1000 2025 Q2                  sharpe=-0.175 ann=-0.024 vol=+0.136 mdd=+0.096
+USD 1000 2025 Q3                  sharpe=+1.421 ann=+0.189 vol=+0.133 mdd=+0.069
+USD 1000 2025 Q4                  sharpe=-0.355 ann=-0.051 vol=+0.144 mdd=+0.059
+USD 1000 2026 Q1                  sharpe=-0.804 ann=-0.119 vol=+0.148 mdd=+0.058
+USD 1000: P&L per year before VPS 4, after USD 132 of VPS -128
+worst / best coins {'WIF': -0.07, 'kBONK': -0.07, 'APT': -0.06, 'kPEPE': -0.04} {'ARB': 0.05, 'PENGU': 0.05, 'GOAT': 0.06, 'SUI': 0.07}
+worst day -0.028, worst 30 days -0.116
+
+===== s2 Hyperliquid 2024-03-02 2026-03-31 760 days; slip bp [0.54 1.67]
+PRIMARY                           sharpe=-0.543 ann=-0.134 vol=+0.247 mdd=+0.380 price=-0.135 fund=+0.088 cost=-0.087 turn=+148.584  boot 5% -1.39 P(<=0) 0.839
+Binance, same days                sharpe=+0.871 ann=+0.144 vol=+0.165 mdd=+0.258  correlation 0.033
+one account USD 1000, min order 10sharpe=-0.533 ann=-0.130 vol=+0.245 mdd=+0.380 price=-0.132 fund=+0.088 cost=-0.087 turn=+148.309  worst intraday -0.390
+one account USD 1000, min order 0 sharpe=-0.535 ann=-0.130 vol=+0.243 mdd=+0.383 price=-0.130 fund=+0.088 cost=-0.089 turn=+152.540  worst intraday -0.394
+one account USD 300, min order 10 sharpe=-0.500 ann=-0.123 vol=+0.247 mdd=+0.384 price=-0.127 fund=+0.085 cost=-0.081 turn=+138.457  worst intraday -0.291
+CONDITIONS [False, False, False] STAGE 2: FAIL
+--- report only
+stress slip 5bp + 1 day late      sharpe=-0.351 ann=-0.085 vol=+0.242 mdd=+0.354 price=-0.006 fund=+0.062 cost=-0.141 turn=+148.325
+USD 1000 2024 Q1                  sharpe=+0.508 ann=+0.241 vol=+0.474 mdd=+0.084
+USD 1000 2024 Q2                  sharpe=+1.297 ann=+0.293 vol=+0.226 mdd=+0.075
+USD 1000 2024 Q3                  sharpe=-1.230 ann=-0.106 vol=+0.086 mdd=+0.056
+USD 1000 2024 Q4                  sharpe=-0.768 ann=-0.187 vol=+0.244 mdd=+0.149
+USD 1000 2025 Q1                  sharpe=-2.706 ann=-0.801 vol=+0.296 mdd=+0.255
+USD 1000 2025 Q2                  sharpe=-0.308 ann=-0.098 vol=+0.318 mdd=+0.110
+USD 1000 2025 Q3                  sharpe=+0.105 ann=+0.024 vol=+0.225 mdd=+0.090
+USD 1000 2025 Q4                  sharpe=-1.053 ann=-0.221 vol=+0.209 mdd=+0.073
+USD 1000 2026 Q1                  sharpe=-0.447 ann=-0.076 vol=+0.171 mdd=+0.092
+USD 1000: P&L per year before VPS -130, after USD 132 of VPS -262
+worst / best coins {'kBONK': -0.16, 'XRP': -0.15, 'POPCAT': -0.15, 'AAVE': -0.1} {'TRUMP': 0.08, 'ONDO': 0.09, 'PENGU': 0.11, 'FTM': 0.12}
+worst day -0.066, worst 30 days -0.184
+```

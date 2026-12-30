@@ -2441,3 +2441,38 @@ Half spreads measured live (6 rounds, 50 most traded perps): 0.54 bps for ranks 
 the slippage of stage 2. The USD 1,000 account is ONE book that each day trades to the mean of the last 7 (S1) or 3 (S2)
 daily target sets, which is what the averaged weekday books hold; orders under USD 10 are skipped, full closes are not.
 S2's warm-up on H leaves at least 20 names from about 2024-03-01. PAXG-like coins on A12's exclusion list are left out.
+
+## Amendment 19 — 2026-12-30: positioning data, and Binance signals executed on Hyperliquid
+
+Written before any positioning (metrics) file was downloaded except one BTC file (2024-01-15), opened to read its column
+names. TRAIN only; holdout sealed. The operator asked to go on to the next most likely references if a test fails. Going on
+until something passes produces false passes, so every new rule set raises the bar: the count is now 6 (A18: 3, A19: 3).
+
+### 19a. Evidence used
+- Retail long/short account ratio: YangXiaoShawn/open-economic-quant-crypto-factors, +1.39 Sharpe over 2024-06..2026-05 and
+  +11.8% in the four months AFTER publication (2026-06..09) while funding lost 13.4%. QuantumFlow (Hyperliquid wallets,
+  2025-07..2026-11): next-day return 62.7 bp lower after small wallets were most net long, not significant after
+  correction. OctopusTakopi: positioning trades better than funding because it moves slowly.
+- Unravel Finance builds its carry factor from ten exchanges, not one. A18's diagnostics point the same way.
+
+### 19b. Contamination
+The post-publication months above lie inside our holdout period (Binance, other construction): I know their sign. R3's
+components were seen in A18's diagnostics on 2024-01..2026-03 (Sharpes +1.10 and +0.79), so for R3 that window is not a test.
+
+### 19c. Rules
+All: weekly books on seven weekdays averaged, quintiles, 0.5 a side, daily trim at 1.5 x target, as S1.
+- R1 RETAIL: signal = minus the mean over 7 days of the daily mean of log(count_long_short_ratio), Binance daily metrics
+  (all accounts). Long the coins retail is least long. Day D's file is used from the open of D+1 in B and, because it is
+  published with a delay, one day later in the USD 1,000 account of stage 2.
+- R2 BLEND: half S1's target, half R1's target. No other weights are tried.
+- R3 TRANSFER: S1 with Binance prices, volume and funding as signal, Binance's top 50 among coins listed on Hyperliquid that
+  day, executed on Hyperliquid.
+### 19d. Pass rule
+Stage 1 (B, from the first day at least 40 of the 50 members have the ratio): R1 and R2, the five conditions of 18f with the
+lower bound at 5%/6 = 0.83%. R3's long history on Binance is S1, which passed at 0.60 (its 0.83% bound must also be > 0).
+Stage 2 (H, 2024-01-01..2026-03-31, Binance signals and universe as in R3, Hyperliquid prices, hourly funding, fees and
+spreads): one USD 1,000 account, USD 10 minimum orders, signal one day late for R1 and R2's retail half. All must hold:
+net Sharpe >= 0.7; net > 0 in both halves; P&L > USD 132 a year (the VPS); > 0 with 5 bps slippage and one more day of delay.
+A passer of both is nominated. If several pass, the nominee is R2, else R3, else R1 (order fixed now). The nominee then needs
+the operator's approval for the single holdout run on Hyperliquid (2026-04-01 onward) under the locked holdout criteria.
+Gates as 18g for R1. Budget slots 20-22.
