@@ -2247,3 +2247,58 @@ Filled in by the assistant, within those decisions: the hour counting (settlemen
 the candle-to-period rule, the per-period bound U_p(P) with the allowance on B at the period start, the
 HLP step-return formula and nearest-point rule, the b1 second pagination by calendar month, and the
 capacity floor K*_0.
+
+## Amendment 16 — 2026-12-30
+
+Written in a cloud container before any price file of this amendment was downloaded and before any of its
+code existed. TRAIN only: no object dated 2026-04 or later is requested. The holdout stays sealed. It
+nominates and deploys nothing. Status: exploratory-confirmatory on already used train data; the operator
+has not yet approved any use of the holdout.
+
+### 16a. Reason, and why the close-out permits it
+The close-out of 2026-12-12 allows a new hypothesis only from outside evidence. This one is a published
+rule set, copied and not tuned: Zarattini, Pagani, Barbon, "Catching Crypto Trends" (2025, SSRN 5209907).
+They report, for a long-only ensemble of nine Donchian models on the 20 most liquid coins, 2015 to
+March 2025, a net Sharpe of 1.57 at 10 bps cost and with no funding cost modelled.
+What earlier amendments did not test: an ENSEMBLE (A12 tested each rule alone and asked whether the best
+of 122 beats chance), look-backs above 55 days other than EMA 200, a trailing mid-channel stop, and
+volatility targeting. This amendment asks a different question: does ONE rule set fixed by others earn a
+positive net return on perps with funding?
+
+### 16b. Known contamination (stated before results)
+- The paper's sample overlaps this window up to March 2025. Only 2025-04-01 .. 2026-03-31 is after it.
+- A12's results on the same period are known to the author of this text: 1d long-only trend rules had
+  net Sharpes of about 0.4 to 0.7. A positive result here is therefore expected and is weak evidence.
+
+### 16c. Data
+Binance USDT-M 1d klines and funding, monthly archive files of data.binance.vision read from its S3
+bucket (s3-ap-northeast-1.amazonaws.com), months <= 2026-03 only. HL is not reachable from the
+container, so Binance funding stands in for HL funding throughout; a stress run uses 1.5 x funding.
+
+### 16d. Rules (one primary configuration)
+- UNIVERSE: on the 1st of each month, A12's candidates and exclusions; first daily bar at least 365 days
+  earlier; a bar on the previous day; median daily quote volume over the last 30 days >= USD 2M; the
+  top 20 by that median (all, if fewer). Equal capital slots 1/N, N = members that month.
+- SIGNAL per look-back n in {5,10,20,30,60,90,150,250,360}, on daily closes: enter long when
+  close_t = max(close over the last n days incl. t). Stop: at entry the channel mid
+  0.5 x (max + min of the last n closes); then stop_{t+1} = max(stop_t, mid_t). Exit when close < stop.
+  Long only. State is computed on full history, member or not.
+- SIZE: slot x mean of the nine states x min(25% / sigma, 2), sigma = SD of the last 90 daily returns
+  x sqrt(365).
+- EXECUTION at the next daily open. Signal and membership changes trade to target; otherwise trade only
+  when the position differs from target by more than 20% of target. Data stop: close at the last close.
+- COSTS per side as in 12f: 6.5 bps BTC and ETH, 8.5 bps others; stress = 2 x.
+- WINDOW: from the first month with at least 5 members to 2026-03-31. Halves split by days.
+
+### 16e. Primary metric and pass rule (all must hold)
+Primary: annualised net Sharpe of daily returns (sqrt 365).
+ 1. one-sided 95% lower bound > 0 (stationary bootstrap, mean block 20 days, B = 5,000, seed 42);
+ 2. net Sharpe > 0 in each half; 3. > 0 at stress costs and 1.5 x funding together;
+ 4. > the Sharpe of the TIMING CONTROL: the same system with every state fixed at 1 (always long, same
+    volatility sizing, universe, costs, funding).
+Passing means only "eligible to be proposed for the holdout". Failing closes this hypothesis.
+
+### 16f. Report only, no selection
+Top 5 and top 10; BTC+ETH only; the post-paper year; calendar years; each look-back alone; no costs or
+funding; USD 1,000 account with USD 10 minimum orders; the same with long/short.
+Multiplicity: one slot (15), one scored configuration.
