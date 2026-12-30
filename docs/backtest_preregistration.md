@@ -2426,3 +2426,12 @@ Failing = that rule set is closed; no parameter is changed and re-run.
 Causality (truncate the data at random days: earlier targets identical), scrambled future changes no past
 return, null world (returns shuffled across coins within each day, funding kept out) mean net Sharpe before
 costs within 2 SE of 0, and a second implementation for whatever passes. Budget slots 17-19.
+
+### 18h. Data and gate note, 2026-12-30, before any strategy return was computed
+- 318 days missing from Binance's monthly files (mainly 2022-02-26..28 and 2022-04-01..02) were filled from its daily
+  files; without this, 49 coins would have restarted their history. 10 listings on stocks, ETFs and metals that A12's
+  list did not know are excluded. 668 contracts remain; 0.55% of universe coin-days have no funding record.
+- Gates passed for all three: 0 causality mismatches, 0 past change under a scrambled future, null-world Sharpes
+  +0.054 (SE 0.105), -0.066 (0.086), +0.007 (0.152).
+- S3 retains no indicator (elastic net keeps nothing) on about half of the days; it is flat then.
+- H universe: median 30-day volume >= USD 250k, from 2024-01-01 (25 names or more from there on).
