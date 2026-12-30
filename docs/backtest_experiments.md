@@ -2400,3 +2400,34 @@ beta to control 0.31, alpha/yr 0.020, IR +0.43
 ```
 Look-backs 10 to 30 alone read 0.75 to 0.82. That is a pick after the fact among nine and gives no status.
 Budget slot 15 used.
+
+---
+
+## Amendment 17 — closed-hours HIP-3 stock perps: FAIL at stage 1 (2026-12-30)
+
+Registered in 2f16afe, data note before outcomes, study code committed before the run. No orders, no money.
+373 HIP-3 perps, 218 names matching a US ticker, 98 ever above the volume floor; 49 usable weekends.
+```
+dropped as another instrument: ['xyz:GOLD', 'xyz:SNDK', 'xyz:SKHX', 'xyz:JPY', 'xyz:CL', 'xyz:SNXX', 'flx:GOLD', 'hyna:BTC', 'hyna:ETH', 'km:GOLD', 'cash:GOLD', 'cash:WTI', 'io:SNDK', 'io:SKHX']
+weekends 49; discovery 29 (2025-11-28..2026-07-24), confirmation 20 (unread); rows 1702, discovery rows 778, coins 63
+b = -0.2832 (se 0.1533, t -1.85); intercept +35.4 bp
+median cost bp round trip: fee 1.8 spread 1.7
+RULE {'trades': 345, 'weekends': 26, 'gross_bp': np.float64(12.94), 'net_bp': np.float64(7.74), 'lo95_bp': np.float64(-43.42), 'hi95_bp': np.float64(62.57), 'win': np.float64(0.5)}
+3x spread {'trades': 345, 'weekends': 26, 'gross_bp': np.float64(12.94), 'net_bp': np.float64(2.9), 'lo95_bp': np.float64(-48.31), 'hi95_bp': np.float64(57.83), 'win': np.float64(0.5)}
+FAIL
+```
+VERDICT: FAIL. The rule's mean net result is +7.7 bp a weekend, but the one-sided 95% bound is -43 bp and only
+half the weekends are positive. Funding was not fetched (17e). CONFIRMATION (20 weekends) was never summarised.
+Closed under 17d: no other hours, thresholds or directions on this data.
+
+CHECK: a second script (backtest/a17_check.py) reproduces 778 rows, b -0.2832, 345 trades and +7.74 bp.
+SENSITIVITY: the instrument check dropped SNDK, whose Yahoo closes do not match the perp. With SNDK kept the
+mean is -11.3 bp, so the sign itself rests on one coin's exclusion.
+POWER: weekend results are noisy (worst -238 bp, best +349 bp); only an edge above roughly 55 bp a weekend could
+have been shown. This rejects a strong edge, not a small one.
+
+HOLDOUT DISCLOSURE: the ticker match also picked crypto perps on the hyna deployer, because names such as BTC
+and ETH are also US ETF tickers. Their HIP-3 candles after 2026-04-01 were downloaded (1d for 11 coins, 1h and
+4h for BTC and ETH) against 17a. The code compared BTC's and ETH's Friday prices with the ETF closes and dropped
+both; no price, return or statistic of theirs was printed or used. The files were deleted. No standard crypto
+perp was requested. Budget slot 16 used.
