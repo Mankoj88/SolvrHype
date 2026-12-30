@@ -2352,3 +2352,77 @@ If it fails: closed; no other hours, thresholds or directions are tried on this 
 - Spread and depth are sampled live now for a USD 500 order. Weekday-night books are probably deeper than
   Sunday-evening ones, so this flatters the rule. Coins without a sample get the median.
 - Funding is fetched only if the rule passes without it.
+
+## Amendment 18 — 2026-12-30: three published market-neutral portfolios
+
+Written before any file of this amendment was downloaded and before its code existed. TRAIN only (data before
+2026-04-01); the crypto holdout stays sealed and any use of it needs the operator's explicit approval. The
+operator asked on 2026-12-30 for new references, tests and a recommendation, and ruled out stopping Solvira.
+That decision changes what is recommended, not what counts as evidence.
+
+### 18a. Why this is new
+Every earlier amendment scored single-coin entries (or one long-only trend portfolio, or spot-hedged carry).
+None tested a dollar-neutral long/short book ranked ACROSS coins. The three rule sets below are copied from
+published work and are not tuned here:
+- S1: H. Khadafi, crypto-perp-factor-research (GitHub, 2026-12-24): average of seven carry/momentum signals.
+- S2: OctopusTakopi, funding-rate-alpha (GitHub): 90-day own-history funding z-score, 3-day hold.
+- S3: Fieberg, Liedtke, Poddig, Walker, Zaremba, "A Trend Factor for the Cross Section of Cryptocurrency
+  Returns" (JFQA 60(7), 2025): 28 technical indicators combined by elastic net (CTREND), here on perps.
+
+### 18b. Known contamination (stated before results)
+- The authors' samples overlap this train window almost completely. S1 reports net Sharpe 1.42 (2020-08 ..
+  2025-11); S2 1.42 (0.77 without 2020-21). A pass here is mostly a REPLICATION, not new evidence.
+- S1's author published monthly returns of a sealed year on Binance, 2025-12 .. 2026-11, which I have read:
+  about +27.6% in total, but the months 2026-04 .. 2026-11 add up to only about +1%, with -12.9% in the last.
+  For S1 our holdout is therefore no longer blind. S2 also shows a partial 2026 (+52).
+- Negative outside evidence read as well: A-share factor transfer repo (funding factor -13.4% June-Sept 2026),
+  Arefev (SSRN 7404139: weekly momentum not distinguishable from zero after costs), arXiv 2611.01951 (CTREND
+  depends heavily on implementation).
+
+### 18c. Data
+B: Binance USDT-M 1d klines and funding, monthly archive <= 2026-03, all listings, delisted included.
+H: Hyperliquid 1d candles and hourly funding, API, endTime < 2026-04-01, validator perps incl. delisted.
+Cleaning, both: zero-volume bars dropped; a gap of 3 or more missing days, or an open more than 60% away from
+the previous close, starts a new contract with a new history; exclusions of A12 plus non-crypto listings.
+
+### 18d. Rules
+Signals use data up to the close of day D (00:00 UTC); fills at the open of D+1; a contract that ends is closed
+at its last price with costs.
+- S1. Universe: 60+ days of history, top 50 by trailing 30-day median dollar volume, daily point in time.
+  carry_L = minus the mean daily funding over L days, momentum_L = return from D-L to D-1 (last day skipped),
+  L in 7, 14, 30; combo = mean of the carry_14 and momentum_14 ranks. For each signal: top quintile long, bottom
+  quintile short, equal weight, 0.5 each side. Target = mean of the seven. Weekly rebalance, seven weekday
+  books averaged. Daily: a position beyond 1.5 x its target is traded back to target.
+- S2. Universe: trailing 90-day mean dollar volume >= USD 5M, 90+ days of funding, at least 20 names. Signal =
+  minus z-score of the latest daily funding against its own previous 90 days. Deciles, equal weight, 0.5 each
+  side, rebalance every 3 days, three phases averaged. No trim.
+- S3. Universe as S1. The 28 indicators of the paper (rsi, stochK, stochD, stochRSI, cci 20, 7 price SMAs, macd,
+  macd-signal, 7 volume SMAs, volmacd, volmacd-signal, chaikin 20, Bollinger low/mid/high/width), ranked to
+  [-0.5, 0.5]. Each week: univariate cross-sectional regressions of next-week return, coefficients averaged
+  over the past 52 weeks; pooled elastic net (mixing 0.5, AICc) of returns on those forecasts over the same 52
+  weeks; equal average of the forecasts with positive weight; quintiles, 0.5 each side, weekly, seven weekday
+  books. Equal weights replace market-cap weights. If the paper leaves a detail open, the choice is written in
+  the code before results.
+
+### 18e. Costs
+B: 5 bps fee + 0.4 bps (volume rank 1-10) or 1.5 bps (others) per side, actual funding. H: 4.5 bps fee + half
+spread per side measured from the live book (spreads only, no returns), actual hourly funding.
+STRESS: slippage 5 bps per side everywhere and fills one day later.
+
+### 18f. Pass rule, N = 3
+Stage 1 (B, S1 2020-08-01 .. 2026-03-31; S2, S3 from the first day their history allows). All must hold:
+ 1. one-sided lower bound of the annualised net Sharpe at 5%/3 = 1.67% > 0 (stationary bootstrap, mean block
+    20 days, B = 5,000, seed 42); 2. net Sharpe > 0 in both halves; 3. > 0 under STRESS;
+ 4. > 0 after removing the single coin with the largest profit; 5. > 0 in 2024-01 .. 2026-03.
+Stage 2 (H, stage 1 passers only, from the first day with 25 names): consistency, not proof (too short):
+ net Sharpe > 0, and > 0 for a USD 1,000 account with USD 10 minimum orders, and correlation of daily returns
+ with B over the same days >= 0.4.
+Passing both = eligible for paper trading on Hyperliquid (no real money) and to be proposed for the holdout.
+Report only, no selection: each S1 signal alone, intraday worst equity from daily highs/lows, calendar years,
+correlation between S1, S2 and S3, net after USD 11/month of VPS on USD 1,000.
+Failing = that rule set is closed; no parameter is changed and re-run.
+
+### 18g. Gates before any real result
+Causality (truncate the data at random days: earlier targets identical), scrambled future changes no past
+return, null world (returns shuffled across coins within each day, funding kept out) mean net Sharpe before
+costs within 2 SE of 0, and a second implementation for whatever passes. Budget slots 17-19.
