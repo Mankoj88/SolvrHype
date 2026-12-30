@@ -2669,3 +2669,44 @@ R1 retail         1.00      0.83         0.23
 R2 blend          0.83      1.00         0.69
 R3 transfer       0.23      0.69         1.00
 ```
+
+### Amendment 20 (2026-12-30): F2 passes EDGE, fails MONEY. F1 fails EDGE on one liquidation. No nominee, holdout sealed.
+
+F2 (always short Hyperliquid, long Binance, 10 largest coins): net Sharpe +3.82, 0.63% lower bound +1.43, both halves and the
+last 12 months positive, stress +3.56, no liquidation. This is the first rule in this file to clear its edge conditions with
+Hyperliquid execution. It is SMALL and SHRINKING: 5.5% a year on USD 1,000 (USD 55), 2.7% over the last 12 months, 0.2% in 2026Q1,
+against USD 132 of VPS. Break-even USD 2,402 at the full-period rate, about USD 4,900 at the last-12-month rate.
+F1 (selective): 9.8% a year, 4.7% in the last 12 months, but the Binance account is liquidated once: on 2025-10-10 its longs
+could have lost 73% of total equity at that day's lows, taken all at once. F2 could have lost 57% the same day.
+Not modelled: auto-deleveraging, exchange failure, withdrawal delays, minimum lot sizes. A Sharpe near 4 measures daily noise and
+says nothing about those risks.
+
+INDEPENDENT CHECK (a20_check.py, raw files, no engine; fixed USD 100 legs, no trims or transfers), USD a year:
+F1 fund 183.9, basis 1.2, cost -24.9; F2 fund 121.8, basis 0.2, cost -3.4; coins positive 71 of 90 and 22 of 25.
+Same sign and source of profit. The simulator earns less because it trims legs that grow, and pays USD 2 per transfer
+(23 and 34 transfers), which weighs heavily on USD 1,000.
+```
+causality mismatches 0 of 12
+===== F1 pairs held 10.0 gross per leg 0.92 moves 34 leg changes 475
+PRIMARY                           sharpe=+6.362 ann=+0.098 vol=+0.015 mdd=+0.005 basis +0.001 fund +0.147 cost -0.050
+  boot 0.63% 3.73 5% 4.50 P(<=0) 0.0000
+half1                             sharpe=+9.170 ann=+0.153 vol=+0.017 mdd=+0.004
+half2                             sharpe=+3.209 ann=+0.043 vol=+0.013 mdd=+0.005
+last 12 months                    sharpe=+3.468 ann=+0.047 vol=+0.014 mdd=+0.005
+STRESS                            sharpe=+4.751 ann=+0.075 vol=+0.016 mdd=+0.008
+EDGE [True, True, True, True, False] FAIL  MONEY USD/yr 98 FAIL, liquidations 1 (stress 1)
+  break-even capital USD 1351
+  quarters {20241: 0.089, 20242: 0.019, 20243: 0.011, 20244: 0.047, 20251: 0.006, 20252: 0.017, 20253: 0.019, 20254: 0.004, 20261: 0.006}
+  worst day -0.0052; coins {'OPUSDT': -1.0, 'DOTUSDT': -0.7, 'IPUSDT': -0.7, 'MERLUSDT': -0.6} {'DOGEUSDT': 17.0, 'SEIUSDT': 17.6, 'FTMUSDT': 18.2, '1000PEPEUSDT': 28.4}
+===== F2 pairs held 10.0 gross per leg 0.79 moves 23 leg changes 72
+PRIMARY                           sharpe=+3.822 ann=+0.055 vol=+0.014 mdd=+0.012 basis +0.000 fund +0.077 cost -0.022
+  boot 0.63% 1.43 5% 2.12 P(<=0) 0.0000
+half1                             sharpe=+7.295 ann=+0.088 vol=+0.012 mdd=+0.003
+half2                             sharpe=+1.379 ann=+0.022 vol=+0.016 mdd=+0.012
+last 12 months                    sharpe=+1.605 ann=+0.027 vol=+0.017 mdd=+0.012
+STRESS                            sharpe=+3.562 ann=+0.052 vol=+0.014 mdd=+0.012
+EDGE [True, True, True, True, True] PASS  MONEY USD/yr 55 FAIL, liquidations 0 (stress 0)
+  break-even capital USD 2402
+  quarters {20241: 0.039, 20242: 0.019, 20243: 0.003, 20244: 0.032, 20251: 0.003, 20252: 0.007, 20253: 0.014, 20254: 0.005, 20261: 0.002}
+  worst day -0.0113; coins {'PUMPUSDT#1': -0.3, 'XPLUSDT': -0.1, 'ADAUSDT': -0.0, '0GUSDT': 0.0} {'DOGEUSDT': 17.0, 'SOLUSDT': 19.8, 'BTCUSDT': 20.7, '1000PEPEUSDT': 21.5}
+```
