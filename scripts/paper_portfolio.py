@@ -174,6 +174,11 @@ def connect(name: str = "carry_momentum") -> sqlite3.Connection:
         shorts INTEGER, turnover REAL, fees REAL, spread REAL, funding REAL);
       CREATE TABLE IF NOT EXISTS positions(coin TEXT PRIMARY KEY, qty REAL);
       CREATE TABLE IF NOT EXISTS trades(ts INTEGER, coin TEXT, qty REAL, px REAL, mid REAL, fee REAL);""")
+    bad = con.execute("SELECT day, longs, shorts FROM runs WHERE typeof(longs)='blob' OR typeof(shorts)='blob'").fetchall()
+    if bad:                                                         # counts the first release (2026-12-30) stored as bytes
+        n = lambda v: int.from_bytes(v, "little") if isinstance(v, bytes) else v
+        with con:
+            con.executemany("UPDATE runs SET longs=?, shorts=? WHERE day=?", [(n(a), n(b), d) for d, a, b in bad])
     return con
 
 
@@ -234,7 +239,7 @@ def run(capital: float, dry: bool, name: str = "carry_momentum", data=None, tgt:
     qty = {s: q for s, q in qty.items() if q}
     eq = cash + sum(q * mid[s] for s, q in qty.items())
     gross = sum(abs(q) * mid[s] for s, q in qty.items())
-    L, S = sum(q > 0 for q in qty.values()), sum(q < 0 for q in qty.values())
+    L, S = sum(bool(q > 0) for q in qty.values()), sum(bool(q < 0) for q in qty.values())     # plain ints: SQLite stores numpy ints as bytes
     if dry:
         return (f"DRY {name}: {len(trades)} orders, {L} long, {S} short, gross ${gross:,.2f}, net ${sum(q * mid[s] for s, q in qty.items()):+,.2f}, "
                 f"turnover ${turn:,.2f}, fees ${fees:.3f}, spread ${spread:.3f}, equity ${eq:,.2f}")
@@ -289,7 +294,9 @@ def run_all(capital: float, dry: bool) -> tuple[str, bool]:
             out[b] = run(capital, dry, b, data, tgt)
         except Exception as e:                                       # noqa: BLE001
             ok = False
-            out[b] = f"<b>{BOOKS[b]}</b>: GAGAL hari ini ({type(e).__name__}). Tidak ada yang diubah."
+            saved = not dry and connect(b).execute("SELECT 1 FROM runs WHERE day=?", (today,)).fetchone()
+            out[b] = (f"<b>{BOOKS[b]}</b>: hari ini tersimpan, tetapi laporannya gagal ditampilkan ({type(e).__name__})." if saved else
+                      f"<b>{BOOKS[b]}</b>: GAGAL hari ini ({type(e).__name__}). Tidak ada yang diubah.")
             print(f"{b}: {type(e).__name__}: {e}", file=sys.stderr)
     return "<b>Solvira paper trading</b> (simulasi, tanpa uang)\n\n" + "\n\n".join(out.values()), ok
 
