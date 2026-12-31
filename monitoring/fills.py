@@ -10,6 +10,7 @@ Hyperliquid info API (public, read-only, POST {base_url}/info):
 Both are paged by moving startTime forward; duplicates at the page boundary are
 dropped by key.
 """
+import time
 from datetime import datetime
 from typing import Optional
 
@@ -28,9 +29,12 @@ def post_info(payload: dict, base_url: str = MAINNET_URL, timeout: float = 10.0)
     return r.json()
 
 
-def _paged(payload_fn, key_fn, time_fn, page_size, start_ms, end_ms, post, max_pages=200):
+def _paged(payload_fn, key_fn, time_fn, page_size, start_ms, end_ms, post, max_pages=200,
+           pause_s=0.0):
     out, seen, start = [], set(), int(start_ms)
-    for _ in range(max_pages):
+    for i in range(max_pages):
+        if i and pause_s:
+            time.sleep(pause_s)     # stay under the info API rate limit
         page = post(payload_fn(start, end_ms)) or []
         new = [x for x in page if key_fn(x) not in seen]
         for x in new:
@@ -43,7 +47,7 @@ def _paged(payload_fn, key_fn, time_fn, page_size, start_ms, end_ms, post, max_p
 
 
 def fetch_fills_by_time(user: str, start_ms: int, end_ms: Optional[int] = None,
-                        base_url: str = MAINNET_URL, post=None) -> list:
+                        base_url: str = MAINNET_URL, post=None, pause_s: float = 0.0) -> list:
     post = post or (lambda p: post_info(p, base_url))
 
     def payload(s, e):
@@ -53,7 +57,8 @@ def fetch_fills_by_time(user: str, start_ms: int, end_ms: Optional[int] = None,
             p["endTime"] = int(e)
         return p
     return _paged(payload, lambda f: (f.get("tid"), f.get("hash"), f.get("time")),
-                  lambda f: int(f["time"]), FILLS_PAGE, start_ms, end_ms, post)
+                  lambda f: int(f["time"]), FILLS_PAGE, start_ms, end_ms, post,
+                  pause_s=pause_s)
 
 
 def fetch_funding(user: str, start_ms: int, end_ms: Optional[int] = None,

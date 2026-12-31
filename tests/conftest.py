@@ -59,6 +59,17 @@ def isolate_env(monkeypatch, tmp_path):
     monkeypatch.setitem(tax_logger.USD_IDR_CACHE, "fetched_at", _time.time())
     monkeypatch.setattr(order_manager.OrderManager, "STATE_FILE",
                         tmp_path / "positions_state.json")
+    # No test may reach Telegram. Alerts that a test does not stub would
+    # otherwise POST to api.telegram.org (with the fake token above).
+    import types
+    import requests
+    from notifications import telegram
+
+    def _no_network(*a, **k):
+        raise requests.exceptions.ConnectionError("network disabled in tests")
+    monkeypatch.setattr(telegram, "requests",
+                        types.SimpleNamespace(post=_no_network, get=_no_network,
+                                              exceptions=requests.exceptions))
     yield
 
 

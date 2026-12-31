@@ -294,3 +294,55 @@ def test_periodic_failure_does_not_crash_loop(monkeypatch):
     bot._maybe_periodic_reconcile()
 
     bot.order_manager._reconcile_with_exchange.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Audit finding 4: exits the bot did not send are found every cycle, not only
+# by the reconcile every RECONCILE_INTERVAL_MIN.
+# ---------------------------------------------------------------------------
+
+def _one_loop_iteration(bot):
+    import asyncio
+
+    async def stop(_):
+        raise asyncio.CancelledError
+    bot.state_lock = asyncio.Lock()
+    bot.health = MagicMock()
+    bot.get_current_prices = MagicMock(return_value={})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("main.asyncio.sleep", stop)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(bot.position_management_loop())
+
+
+@pytest.mark.parametrize("held", [{}, {"BTC": object()}])
+def test_every_cycle_syncs_with_the_exchange_before_managing(held):
+    bot = _make_bot()
+    order = []
+    bot.order_manager.positions = dict(held)
+    bot.order_manager.sync_with_exchange = MagicMock(side_effect=lambda: order.append("sync"))
+    bot.order_manager.manage_open_positions = MagicMock(
+        side_effect=lambda *a, **k: order.append("manage"))
+
+    _one_loop_iteration(bot)
+
+    assert order == (["sync", "manage"] if held else ["sync"])
+
+
+def test_fill_audit_job_reads_only_and_never_raises(monkeypatch):
+    import main
+    bot = _make_bot()
+    seen = {}
+
+    def fake_audit(account, since_ms, post=None, **kw):
+        seen["post"] = post
+        raise RuntimeError("api down")
+    monkeypatch.setattr("monitoring.fill_audit.run_audit", fake_audit)
+    monkeypatch.setattr(main, "DRY_RUN", False)
+    monkeypatch.setattr(main, "notify_critical_error", MagicMock())
+
+    bot._fill_audit_job()                       # must not raise
+
+    seen["post"]({"type": "userFillsByTime"})
+    bot.order_manager.info.post.assert_called_once_with("/info", {"type": "userFillsByTime"})
+    assert bot.order_manager.exchange.method_calls == []
