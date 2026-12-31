@@ -16,12 +16,12 @@ between pages and backoff on HTTP 429). It has no exchange client and cannot
 send, cancel or modify an order.
 """
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
 from typing import Optional
 
-import requests
 from loguru import logger
 
 from monitoring import fills as _fills
@@ -33,6 +33,7 @@ RETRIES = 4
 TAKER_FEE_RATE = 0.00045          # the bot's fee estimate for rows marked fee=estimate
 _PX_TOL = 1e-4                    # relative
 _SZ_TOL = 1e-6
+_EXIT_FEE_ESTIMATE = re.compile(r"(?<!entry_)fee=estimate")
 
 
 def _db_path():
@@ -63,8 +64,11 @@ def _with_backoff(post):
         for attempt in range(RETRIES):
             try:
                 return post(payload)
-            except requests.HTTPError as e:
-                status = getattr(e.response, "status_code", None)
+            except Exception as e:
+                # requests.HTTPError carries .response; the SDK's ClientError
+                # (info.post in main.py) carries .status_code.
+                status = getattr(e, "status_code", None) or \
+                    getattr(getattr(e, "response", None), "status_code", None)
                 if status != 429 or attempt == RETRIES - 1:
                     raise
                 time.sleep(2 ** attempt)
@@ -154,9 +158,9 @@ def _correct(row: dict, vwap: float, exit_fee: float):
     pnl_pct = sign * (vwap / entry - 1) * 100 if entry > 0 else row.get("pnl_pct")
     notes = row.get("notes") or ""
     fees = float(row.get("fees_usd") or 0.0)
-    if "fee=estimate" in notes:
-        fees += exit_fee - size * float(row["exit_price"]) * TAKER_FEE_RATE
-        notes = notes.replace("fee=estimate", "fee from fills")
+    if _EXIT_FEE_ESTIMATE.search(notes):        # the exit fee only; an entry fee
+        fees += exit_fee - size * float(row["exit_price"]) * TAKER_FEE_RATE  # estimate stays
+        notes = _EXIT_FEE_ESTIMATE.sub("fee from fills", notes)
     notes = "; ".join(x for x in (notes, "corrected from fills by audit") if x)
     with sqlite3.connect(_db_path()) as c:
         c.execute("UPDATE trades SET exit_price = ?, exit_fill_px = ?, size_usd = ?, "

@@ -115,8 +115,13 @@ SCENARIOS = {"entry": _entry, "partial_tp": _partial_tp, "full_close": _full_clo
 
 
 def _recover(h):
+    import time as _time
     h.restart()
     for _ in range(3):
+        h.cycle()
+    later = _time.time() + 10 * 60          # past every grace period, then once more
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("time.time", lambda: later)
         h.cycle()
 
 

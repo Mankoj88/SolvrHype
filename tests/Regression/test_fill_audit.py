@@ -124,7 +124,9 @@ def test_row_priced_from_the_order_answer_is_corrected_once(harness):
     assert after["fees_usd"] == pytest.approx(before["fees_usd"]
                                               - before["size_coin"] * before["exit_price"] * 0.00045
                                               + real_fees)
-    assert "fee=estimate" not in (after["notes"] or "")
+    notes = after["notes"] or ""
+    assert "fee from fills" in notes                      # the exit fee is corrected
+    assert "entry_fee=estimate" in notes                  # the entry fee still is not
     assert second["ok"] is True
     assert entry_fee > 0
 

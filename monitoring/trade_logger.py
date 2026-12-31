@@ -247,6 +247,13 @@ def log_unresolved_exit(record_key, asset, position_id=None, side=None, size_coi
              iso(entry_time_ms), iso(detected_at_ms), reason, notes))
 
 
+def resolve_unresolved_exit(record_key, notes=None):
+    """Its fill turned up: the exit now has a trades row with the same key."""
+    with _conn() as conn:
+        conn.execute("UPDATE unresolved_exits SET status = 'resolved', "
+                     "notes = COALESCE(?, notes) WHERE record_key = ?", (notes, record_key))
+
+
 def log_daily_snapshot(capital_usd, open_positions_count, open_positions_value_usd,
                        cumulative_usdt_wallet, daily_pnl_usd, daily_trades_count):
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")

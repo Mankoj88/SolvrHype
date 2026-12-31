@@ -218,6 +218,13 @@ def test_timeout_before_send_leaves_no_intent_behind(harness):
     assert h.om.execute_entry(_signal(True), 50.0) is False
     h.cycle()
     assert h.om.positions == {} and h.fake.szi("BTC") == 0
+    # "never seen" right after a timeout may be an order still in flight: the
+    # intent is kept through the grace period, then dropped.
+    import time as _time
+    later = _time.time() + 10 * 60
+    h.monkeypatch.setattr("time.time", lambda: later)
+    h.cycle()
+    assert h.om.journal["pending_entries"] == {}
     assert h.om.execute_entry(_signal(True), 50.0) is True   # nothing left blocking it
 
 
