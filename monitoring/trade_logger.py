@@ -83,60 +83,60 @@ def _conn():
         conn.close()
 
 
+def _add_column(conn, sql: str):
+    """Run one ALTER TABLE ... ADD COLUMN. Only "duplicate column name" (the
+    column is already there) is ignored; every other error propagates."""
+    try:
+        conn.execute(sql)
+    except sqlite3.OperationalError as e:
+        if "duplicate column name" not in str(e).lower():
+            raise
+
+
+def _migrations() -> dict:
+    """version -> statements that bring a DB at version-1 up to version.
+    Built at call time so the v4 column types stay a single source."""
+    return {
+        1: ["ALTER TABLE trades ADD COLUMN asset_class TEXT DEFAULT 'crypto'"],
+        2: ["ALTER TABLE trades ADD COLUMN strategy_type TEXT DEFAULT 'spot'",
+            "ALTER TABLE trades ADD COLUMN leverage INTEGER DEFAULT 1",
+            "ALTER TABLE trades ADD COLUMN entry_swing_price REAL"],
+        3: ["ALTER TABLE trades ADD COLUMN mfe_pct REAL",
+            "ALTER TABLE trades ADD COLUMN mae_pct REAL"],
+        # v4: run_mode + decision-price / book / fill cost columns (all nullable).
+        4: [f"ALTER TABLE trades ADD COLUMN {col} {_V4_TYPES[col]}"
+            for col in ("run_mode",) + COST_COLUMNS],
+    }
+
+
 def init_db():
-    with _conn() as conn:
-        conn.executescript(SCHEMA)
-
-        # Bug #22: version-based migrations so new columns don't break existing DBs
-        cur = conn.execute("PRAGMA user_version").fetchone()
-        version = cur[0] if cur else 0
-
-        if version < 1:
-            # v1: asset_class column (already in SCHEMA DEFAULT, but add if missing on old DBs)
-            try:
-                conn.execute("ALTER TABLE trades ADD COLUMN asset_class TEXT DEFAULT 'crypto'")
-            except Exception:
-                pass  # column already exists
-            conn.execute("PRAGMA user_version = 1")
-
-        if version < 2:
-            # v2: dual-strategy columns
-            for sql in [
-                "ALTER TABLE trades ADD COLUMN strategy_type TEXT DEFAULT 'spot'",
-                "ALTER TABLE trades ADD COLUMN leverage INTEGER DEFAULT 1",
-                "ALTER TABLE trades ADD COLUMN entry_swing_price REAL",
-            ]:
-                try:
-                    conn.execute(sql)
-                except sqlite3.OperationalError:
-                    pass  # column already exists
-            conn.execute("PRAGMA user_version = 2")
-
-        if version < 3:
-            # v3: trade observability — max favorable/adverse excursion (%)
-            for sql in [
-                "ALTER TABLE trades ADD COLUMN mfe_pct REAL",
-                "ALTER TABLE trades ADD COLUMN mae_pct REAL",
-            ]:
-                try:
-                    conn.execute(sql)
-                except sqlite3.OperationalError:
-                    pass  # column already exists
-            conn.execute("PRAGMA user_version = 3")
-
-        if version < 4:
-            # v4: run_mode + decision-price / book / fill cost columns.
-            # All nullable: old rows stay valid with NULLs (logging only).
-            for col in ("run_mode",) + COST_COLUMNS:
-                try:
-                    conn.execute(f"ALTER TABLE trades ADD COLUMN {col} {_V4_TYPES[col]}")
-                except sqlite3.OperationalError:
-                    pass  # column already exists
-            conn.execute("PRAGMA user_version = 4")
-
-        # Add future migrations here as version < N blocks
+    """Create tables and migrate to SCHEMA_VERSION in ONE transaction: on any
+    error other than "column already exists" nothing is applied, user_version
+    is unchanged, and the error propagates so startup stops loudly."""
+    conn = sqlite3.connect(DB_PATH, timeout=10, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for stmt in (x.strip() for x in SCHEMA.split(";")):
+                if stmt:
+                    conn.execute(stmt)
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            for v, stmts in sorted(_migrations().items()):
+                if version < v:
+                    for sql in stmts:
+                        if sql.upper().startswith("ALTER TABLE"):
+                            _add_column(conn, sql)
+                        else:
+                            conn.execute(sql)
+            if version < SCHEMA_VERSION:
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
         final_version = conn.execute("PRAGMA user_version").fetchone()[0]
-
+    finally:
+        conn.close()
     logger.info(f"Database initialized (schema v{final_version}): {DB_PATH}")
 
 
@@ -151,10 +151,7 @@ def migrate_schema(db_path: str):
     conn = sqlite3.connect(db_path)
     try:
         for sql in migrations:
-            try:
-                conn.execute(sql)
-            except sqlite3.OperationalError:
-                pass  # column already exists
+            _add_column(conn, sql)
         conn.commit()
     finally:
         conn.close()
