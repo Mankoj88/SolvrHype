@@ -124,3 +124,58 @@ def test_no_key_and_no_order_path():
     for f in ("paper_binance.py", "paper_books.py", "paper_portfolio.py"):
         s = (SCRIPTS / f).read_text()
         assert not re.search(r"PRIVATE|eth_account|hyperliquid\.exchange|/exchange|from (strategy|execution)|import (strategy|execution)", s)
+
+
+def two_days(tmp_path, monkeypatch):
+    """carry_momentum on two days with trades and paid funding on both, so numpy values reach every column."""
+    close, qv, fund, _ = frames(seed=2)
+    clock, px = {"t": 170 * DAY + 600_000}, close.iloc[-1].to_dict()
+    monkeypatch.setattr(pp, "DB", tmp_path / "paper_portfolio.db")
+    monkeypatch.setattr(pp.time, "time", lambda: clock["t"] / 1000)
+    monkeypatch.setattr(pp, "book", lambda c: ([{"px": px[c] * .999, "sz": 1e12}], [{"px": px[c] * 1.001, "sz": 1e12}]))
+    rate = pd.Series({170 * DAY + 3_600_000: 1e-3})
+    data = (close, qv, fund, {c: rate for c in close}, {c: {"midPx": px[c], "markPx": px[c]} for c in close})
+    a = pp.target(close, qv, fund)
+    pp.run(1000, False, data=data, tgt=a)
+    clock["t"] += DAY
+    return pp.run(1000, False, data=data, tgt=a[::-1].set_axis(a.index))
+
+
+def test_second_day_with_trades_stores_plain_numbers(tmp_path, monkeypatch):
+    msg = two_days(tmp_path, monkeypatch)
+    con = pp.connect()
+    cols = [r[1] for r in con.execute("PRAGMA table_info(runs)")]
+    assert con.execute("SELECT turnover FROM runs ORDER BY day DESC").fetchone()[0] > 0
+    for t, cs in (("runs", cols), ("positions", ["qty"]), ("trades", ["ts", "qty", "px", "mid", "fee"])):
+        for c in cs:
+            kinds = {k for (k,) in con.execute(f"SELECT DISTINCT typeof({c}) FROM {t}")}
+            assert kinds <= {"integer", "real"}, (t, c, kinds)
+    assert "hari ke-2" in msg
+
+
+def test_rows_stored_as_bytes_are_repaired(tmp_path, monkeypatch):
+    two_days(tmp_path, monkeypatch)
+    con = pp.connect()
+    want = con.execute("SELECT * FROM runs ORDER BY day").fetchall()
+    with con:                                        # what the first release wrote on 2026-12-31
+        con.execute("UPDATE runs SET longs=?, shorts=? WHERE day=?", (np.int64(want[1][5]).tobytes(), np.int64(want[1][6]).tobytes(), want[1][0]))
+    con.close()
+    con = pp.connect()
+    assert con.execute("SELECT * FROM runs ORDER BY day").fetchall() == want and "hari ke-2" in pp.report(con)
+
+
+def test_a_saved_day_is_never_reported_as_unchanged(tmp_path, monkeypatch):
+    close, qv, fund, _ = frames(seed=2)
+    px = close.iloc[-1].to_dict()
+    monkeypatch.setattr(pp, "DB", tmp_path / "paper_portfolio.db")
+    monkeypatch.setattr(pp, "BOOKS", {"carry_momentum": "Funding + momentum"})
+    monkeypatch.setattr(pp.time, "time", lambda: 170 * DAY / 1000 + 600)
+    monkeypatch.setattr(pp, "book", lambda c: ([{"px": px[c] * .999, "sz": 1e12}], [{"px": px[c] * 1.001, "sz": 1e12}]))
+    live = {c: {"midPx": px[c], "markPx": px[c]} for c in close}
+    monkeypatch.setattr(pp, "fetch", lambda *a: (close, qv, fund, {c: pd.Series(dtype=float) for c in close}, live))
+
+    def broken(*a):
+        raise TypeError("report")
+    monkeypatch.setattr(pp, "report", broken)
+    msg, ok = pp.run_all(1000, False)
+    assert not ok and "Tidak ada yang diubah" not in msg and "tersimpan" in msg
