@@ -198,6 +198,8 @@ class Position:
     unresolved_key: Optional[str] = None          # an exit recorded with no fill yet
     unresolved_until_ms: Optional[int] = None     # its fill, when it shows, is older
     unresolved_size: Optional[float] = None       # and adds up to at most this size
+    unresolved_reason: Optional[str] = None
+    past_sl_oids: list = field(default_factory=list)  # earlier stops: their fills are stop exits
 
     def __post_init__(self):
         if self.remaining_size_coin is None:
@@ -249,11 +251,23 @@ class OrderManager:
         """Bookkeeping saved in the same file and the same write as the positions:
           outbox           exit records not yet taken by every sink (DB, tax, health)
           pending_entries  entry intents, saved BEFORE market_open is sent
+          stale_stops      stops of closed positions (or replaced stops) still to
+                           be cancelled; retried until the exchange confirms
+          provisional      exits recorded at full size from an order answer whose
+                           fills were not all visible yet; completed (real fee)
+                           when they are
+          unresolved       finished positions whose closing exit is unresolved;
+                           resolved here when its fills appear
         """
         j = self.__dict__.get("_journal")
         if j is None:
-            j = self.__dict__["_journal"] = {"outbox": [], "pending_entries": {}}
+            j = self.__dict__["_journal"] = self._empty_journal()
         return j
+
+    @staticmethod
+    def _empty_journal() -> dict:
+        return {"outbox": [], "pending_entries": {}, "stale_stops": [], "provisional": [],
+                "unresolved": []}
 
     def _backup_file(self):
         return self.STATE_FILE.with_name(self.STATE_FILE.name + ".bak")
@@ -306,9 +320,12 @@ class OrderManager:
         if data.get("__schema__") == STATE_SCHEMA:
             raw = data.get("positions") or {}
             journal = {"outbox": list(data.get("outbox") or []),
-                       "pending_entries": dict(data.get("pending_entries") or {})}
+                       "pending_entries": dict(data.get("pending_entries") or {}),
+                       "stale_stops": list(data.get("stale_stops") or []),
+                       "provisional": list(data.get("provisional") or []),
+                       "unresolved": list(data.get("unresolved") or [])}
         else:  # legacy file: a plain {asset: position} map
-            raw, journal = data, {"outbox": [], "pending_entries": {}}
+            raw, journal = data, self._empty_journal()
         positions = {}
         for asset, pos_dict in raw.items():
             try:
@@ -325,12 +342,15 @@ class OrderManager:
         data = {"__schema__": STATE_SCHEMA,
                 "positions": {asset: pos.to_dict() for asset, pos in self.positions.items()},
                 "outbox": self.journal["outbox"],
-                "pending_entries": self.journal["pending_entries"]}
+                "pending_entries": self.journal["pending_entries"],
+                "stale_stops": self.journal["stale_stops"],
+                "provisional": self.journal["provisional"],
+                "unresolved": self.journal["unresolved"]}
         text = json.dumps(data, indent=2, default=str)
         _atomic_write(self.STATE_FILE, text)
         _atomic_write(self._backup_file(), text)
 
-    def _live_sl_orders(self) -> Optional[dict[str, int]]:
+    def _live_sl_orders(self, closing_side: Optional[dict] = None) -> Optional[dict[str, int]]:
         """Map asset → oid of a LIVE resting reduce-only trigger (stop-loss) order
         on the exchange, queried via frontend_open_orders (the basic open_orders
         endpoint does NOT carry reduceOnly/isTrigger, so it can't identify an SL).
@@ -355,6 +375,7 @@ class OrderManager:
             logger.warning(f"frontend_open_orders query failed during reconcile: {e}")
             return None
         live: dict[str, int] = {}
+        stale = self._stale_oids()
         try:
             for o in orders or []:
                 if not o.get("reduceOnly"):
@@ -364,6 +385,11 @@ class OrderManager:
                 coin, oid = o.get("coin"), o.get("oid")
                 if coin is None or oid is None:
                     continue
+                if int(oid) in stale:
+                    continue            # a closed position's stop: never adopted
+                want = (closing_side or {}).get(coin)
+                if want and o.get("side") and o.get("side") != want:
+                    continue            # would not close this position: not its stop
                 # One SL per position — keep the first live trigger seen per asset.
                 live.setdefault(coin, int(oid))
         except (TypeError, ValueError, AttributeError) as e:
@@ -374,8 +400,10 @@ class OrderManager:
         """Oids of every resting reduce-only trigger order, or None if unreadable."""
         try:
             orders = self.info.frontend_open_orders(HYPERLIQUID_ACCOUNT)
+            stale = self._stale_oids()
             return {int(o["oid"]) for o in orders or []
-                    if o.get("reduceOnly") and o.get("isTrigger") and o.get("oid") is not None}
+                    if o.get("reduceOnly") and o.get("isTrigger") and o.get("oid") is not None
+                    and int(o["oid"]) not in stale}
         except Exception as e:
             logger.warning(f"Open orders unreadable; stop check skipped this cycle: {e}")
             return None
@@ -429,6 +457,9 @@ class OrderManager:
                 self._alert(f"{tag}: adopted {len(imported_assets)} exchange orphan "
                             f"position(s) into state: {imported_assets}", "reconcile_orphan")
 
+            self._cancel_stale_stops()
+            self._complete_provisional()
+            self._resolve_finished_unresolved()
             self._sync_stop_losses(list(self.positions), tag)
             self._save_state()
             self._flush_outbox()
@@ -448,7 +479,8 @@ class OrderManager:
         no hard SL. On an open-orders query failure (None) skip the sync: keep the
         existing sl_oid + the soft SL and retry later, rather than risk placing a
         duplicate SL on top of a live one."""
-        live_sl = self._live_sl_orders()
+        live_sl = self._live_sl_orders({
+            a: ("A" if p.is_long else "B") for a, p in self.positions.items()})
         if live_sl is None:
             logger.warning(
                 f"{tag}: open-orders query unavailable — skipping SL sync this "
@@ -471,9 +503,11 @@ class OrderManager:
                     f"{tag}: no live SL for {asset} — placing one "
                     f"@ ${pos.current_sl_price:.4f}."
                 )
-                pos.sl_oid = self._place_stop_loss(
-                    asset, pos.remaining_size_coin, pos.current_sl_price, pos.is_long
-                )
+                size = min(pos.remaining_size_coin,
+                           self.__dict__.get("_exch_seen", {}).get(asset, pos.remaining_size_coin))
+                if size <= self._dust(asset):
+                    continue        # flat on the exchange, awaiting its fills: no stop
+                pos.sl_oid = self._place_stop_loss(asset, size, pos.current_sl_price, pos.is_long)
         self._save_state()
 
     @staticmethod
@@ -693,6 +727,12 @@ class OrderManager:
             logger.error(f"REJECTED {signal.asset}: size > MAX")
             return False
         if signal.asset in self.positions or signal.asset in self.journal["pending_entries"]:
+            return False
+        if any(s["asset"] == signal.asset for s in self.journal["stale_stops"]) \
+                and not self._cancel_stale_stops(signal.asset):
+            # A closed position's stop still rests: a new position here could be
+            # closed by it. Enter only once the exchange confirms it is gone.
+            logger.warning(f"Entry {signal.asset} skipped: an old stop is not cancelled yet")
             return False
         if len(self.positions) >= MAX_OPEN_POSITIONS:
             return False
@@ -1084,11 +1124,70 @@ class OrderManager:
         )
         self._alert_sl_placement_failed(asset, reason)
         return None
-    def _cancel_order(self, asset: str, oid: int):
-        try:
-            self.exchange.cancel(asset, oid)
-        except Exception as e:
-            logger.warning(f"Cancel failed: {e}")
+    # ------------------------------------------------------------ stale stops
+
+    _GONE = ("never placed", "already canceled", "already cancelled", "filled")
+
+    @staticmethod
+    def _stop_oids(pos: Position) -> set:
+        return ({pos.sl_oid} if pos.sl_oid is not None else set()) | set(pos.past_sl_oids)
+
+    def _stale_oids(self) -> set:
+        return {int(s["oid"]) for s in self.journal["stale_stops"]}
+
+    def _retire_stop(self, pos: Position, save: bool = True):
+        """The position's own stop is no longer wanted (the position is flat,
+        or the stop is being replaced). Saved as a stale stop BEFORE the cancel,
+        so a failed cancel or a crash is retried from disk; only this oid, which
+        the bot placed or adopted as this position's stop, is ever cancelled."""
+        if pos.sl_oid is None:
+            return
+        if int(pos.sl_oid) not in self._stale_oids():
+            self.journal["stale_stops"].append(
+                {"asset": pos.asset, "oid": int(pos.sl_oid),
+                 "position_id": pos.position_id, "since_ms": int(time.time() * 1000)})
+        pos.past_sl_oids.append(int(pos.sl_oid))
+        pos.sl_oid = None
+        if save:
+            self._save_state()
+            self._cancel_stale_stops(pos.asset)
+
+    def _cancel_stale_stops(self, asset: Optional[str] = None) -> bool:
+        """Cancel every stale stop (of `asset`, or all). Success, or the
+        exchange answering the order is already gone, counts as done; anything
+        else keeps it for the next call. Returns True when none is left for
+        `asset` (or at all)."""
+        stale = self.journal["stale_stops"]
+        todo = [s for s in stale if asset is None or s["asset"] == asset]
+        if not todo or DRY_RUN or getattr(self, "exchange", None) is None:
+            return not todo or DRY_RUN
+        changed = False
+        for s in todo:
+            try:
+                r = self.exchange.cancel(s["asset"], int(s["oid"]))
+            except Exception as e:
+                logger.warning(f"Stale stop {s['asset']} oid={s['oid']}: cancel failed ({e}); retry later")
+                self._alert_throttled(f"stale:{s['oid']}", f"{s['asset']}: old stop "
+                                      f"{s['oid']} not cancelled yet ({e}); retrying. No new "
+                                      f"entry on {s['asset']} until it is gone.", "stale_stop")
+                continue
+            statuses = ((r or {}).get("response") or {}).get("data", {}).get("statuses") \
+                if isinstance(r, dict) else None
+            st = (statuses or [None])[0]
+            ok = isinstance(r, dict) and r.get("status") == "ok" and (
+                st == "success" or (isinstance(st, dict) and any(
+                    g in str(st.get("error", "")).lower() for g in self._GONE)))
+            if ok:
+                stale.remove(s)
+                changed = True
+                logger.info(f"Stale stop {s['asset']} oid={s['oid']} cancelled ({st})")
+            else:
+                logger.warning(f"Stale stop {s['asset']} oid={s['oid']}: cancel answer {r!r}; retry later")
+                self._alert_throttled(f"stale:{s['oid']}", f"{s['asset']}: old stop "
+                                      f"{s['oid']} not cancelled ({r!r}); retrying.", "stale_stop")
+        if changed:
+            self._save_state()
+        return not any(asset is None or s["asset"] == asset for s in stale)
 
     # ------------------------------------------------------------------ manage
     def manage_open_positions(self, current_prices: dict[str, float],
@@ -1152,9 +1251,6 @@ class OrderManager:
             logger.warning(
                 f"🛑 SL TRIGGERED {asset}: ${current_price:.4f} vs SL ${pos.current_sl_price:.4f}"
             )
-            if pos.sl_oid:
-                self._cancel_order(asset, pos.sl_oid)
-                pos.sl_oid = None
             reason = "sl" if pos.tp_hit_count == 0 else "be_stop"
             if pos.sl_mode in ("swing_low", "swing_high"):
                 reason = "structure_break"
@@ -1300,8 +1396,7 @@ class OrderManager:
 
     def _update_stop_loss(self, pos: Position, new_sl_price: float):
         if pos.sl_oid:
-            self._cancel_order(pos.asset, pos.sl_oid)
-            pos.sl_oid = None
+            self._retire_stop(pos)
 
         remaining_size = self._round_size(pos.asset, pos.remaining_size_coin)
         if remaining_size <= 0:
@@ -1553,7 +1648,8 @@ class OrderManager:
         fills = self._query_fills(pos.fills_since_ms)
         new = self._new_close_fills(pos, fills) if fills is not None else []
         pending = pos.pending_exit or {}
-        stop = [f for f in new if pos.sl_oid is not None and f.get("oid") == pos.sl_oid]
+        stop_oids = self._stop_oids(pos)
+        stop = [f for f in new if f.get("oid") in stop_oids]
         rest = [f for f in new if f not in stop]
         mine = self._pending_fills(pending, rest, response_fills)
         other = [f for f in rest if f not in mine]
@@ -1567,6 +1663,25 @@ class OrderManager:
                 stop = [f for f in stop if f not in late]
         if matched:
             return "recorded" if resolved else "none"
+        if exch_size is not None and fills is not None:
+            # The history can lag the exchange: an order's later fills may not be
+            # visible yet. Record nothing until what is visible (or an order
+            # answer) explains everything that left; otherwise a partial record
+            # would mark the order seen and its later fills would be lost.
+            drop = pos.remaining_size_coin - exch_size
+            covered = sum(float(f["sz"]) for f in mine + other + stop)
+            for oid, (sz, _px) in self._answered(response_fills if pending else None).items():
+                seen = sum(float(f["sz"]) for f in mine if f.get("oid") == oid)
+                covered += max(0.0, sz - seen)
+            if not mine and pending and response_fills and \
+                    all(o is None for _, _, o in response_fills):
+                covered += sum(sz for sz, _, _ in response_fills)
+            if covered < drop - dust:
+                if resolved:
+                    return "recorded"
+                logger.info(f"{pos.asset}: {drop} left the exchange, fills explain {covered} "
+                            f"so far; waiting for the rest before recording")
+                return "partial" if covered > dust else "pending"
 
         groups = []
         if mine:
@@ -1591,6 +1706,17 @@ class OrderManager:
             self._record_exit(pos, exch_size, fills, group, response_fills,
                               group_reason or reason, is_pending)
         return "recorded"
+
+    @staticmethod
+    def _answered(response_fills: Optional[list]) -> dict:
+        """{oid: (total size, avg price)} from order answers that name an oid."""
+        out = {}
+        for sz, px, oid in response_fills or []:
+            if oid is None:
+                continue
+            tot, avg = out.get(oid, (0.0, 0.0))
+            out[oid] = (tot + sz, (tot * avg + sz * px) / (tot + sz) if tot + sz else px)
+        return out
 
     def _pending_fills(self, pending: dict, fills: list, response_fills: Optional[list]) -> list:
         """The fills of the pending exit's own order. A full close owns every
@@ -1628,6 +1754,8 @@ class OrderManager:
                 break
             out.append(f)
             total += sz
+        if cap != float("inf") and total < cap - dust:
+            return []                # part of it still invisible: resolve it whole, later
         return out
 
     def _record_exit(self, pos: Position, exch_size: Optional[float], fills: Optional[list],
@@ -1636,20 +1764,39 @@ class OrderManager:
         """Write ONE exit (one order's fills, or the order answer when the
         history has nothing yet) and bring the position in line, in one save."""
         dust = self._dust(pos.asset)
+        provisional = {}            # oid -> (answered size, price): fills not all visible
         if group:
-            legs = [(float(f["sz"]), float(f["px"])) for f in group]
-            fee = sum(float(f.get("fee") or 0.0) for f in group)
-            exit_ms = max(int(f["time"]) for f in group)
-            oids = sorted({f["oid"] for f in group if f.get("oid") is not None})
+            answered = self._answered(response_fills) if is_pending else {}
+            legs, fee, est, hist_ms = [], 0.0, 0.0, 0
+            for oid in sorted({f.get("oid") for f in group} | set(answered),
+                              key=lambda o: (o is None, o or 0)):
+                hist = [f for f in group if f.get("oid") == oid]
+                seen = sum(float(f["sz"]) for f in hist)
+                if oid in answered and seen < answered[oid][0] - dust:
+                    sz, px = answered[oid]
+                    legs.append((sz, px))
+                    est += sz * px * TAKER_FEE_RATE
+                    provisional[oid] = (sz, px)
+                else:
+                    legs += [(float(f["sz"]), float(f["px"])) for f in hist]
+                    fee += sum(float(f.get("fee") or 0.0) for f in hist)
+                    hist_ms = max([hist_ms] + [int(f["time"]) for f in hist])
+            known_fee = fee
+            fee = None if provisional else fee
+            exit_ms = hist_ms if not provisional else max(hist_ms, int(time.time() * 1000))
+            oids = sorted({f["oid"] for f in group if f.get("oid") is not None} | set(answered))
             tids = [f.get("tid") for f in group]
-            source = "fills"
+            source = "response" if provisional else "fills"
         else:
             legs = [(sz, px) for sz, px, _ in response_fills]
             fee = None
+            known_fee, est, hist_ms = 0.0, 0.0, 0
             exit_ms = int(time.time() * 1000)
             oids = sorted({o for _, _, o in response_fills if o is not None})
             tids = []
             source = "simulated" if DRY_RUN else "response"
+            if not DRY_RUN:
+                provisional = self._answered(response_fills)
 
         size = sum(sz for sz, _ in legs)
         vwap = _costs.vwap(legs)
@@ -1665,14 +1812,15 @@ class OrderManager:
         if pos.pending_exit and not is_pending and seq == pos.pending_exit.get("seq"):
             seq += 1
         key = f"{pos.position_id}:x{seq}"
-        if pos.sl_oid is not None and pos.sl_oid in oids:
+        if self._stop_oids(pos) & set(oids):
             reason = "sl_exchange"          # the resting stop filled, whatever was pending
         elif pending.get("reason"):
             reason = pending["reason"]
         elif reason is None:
             reason = "exchange_close"
         notes = [] if whole else [f"partial; size_sold={size}"]
-        exit_fee = fee if fee is not None else size * vwap * TAKER_FEE_RATE
+        exit_fee = fee if fee is not None else (
+            known_fee + est if group else size * vwap * TAKER_FEE_RATE)
         if fee is None:
             notes.append("fee=estimate")
         entry_fee = 0.0
@@ -1730,41 +1878,139 @@ class OrderManager:
         elif pos.pending_exit and pos.pending_exit.get("seq", 0) <= pos.exit_seq:
             pos.pending_exit["seq"] = pos.exit_seq + 1
         self.journal["outbox"].append(item)
+        if provisional:
+            self.journal["provisional"].append({
+                "key": key, "asset": pos.asset,
+                "dir": "Close Long" if pos.is_long else "Close Short",
+                "since_ms": pos.fills_since_ms, "created_ms": int(time.time() * 1000),
+                "oids": {str(o): [sz, px] for o, (sz, px) in provisional.items()},
+                "known_fee": known_fee + entry_fee, "known_ms": hist_ms,
+                "trade": dict(trade)})
         if final:
             self._finish_position(pos, item, reason, save=False)
         self._save_state()
         self._flush_outbox()
+        if final:
+            self._cancel_stale_stops(pos.asset)
 
-    def _resolve_unresolved(self, pos: Position, late: list):
-        """The fill of an exit recorded as unresolved has turned up: write its
-        trades row under the same key and close the unresolved record. Its size
-        already left remaining_size_coin, so nothing else about the position
-        changes and the fill is never counted in a later exit."""
+    def _resolve_finished_unresolved(self):
+        """A position that ended with an unresolved exit is gone from state; its
+        snapshot waits here. When all that exit's fills (closing fills of the
+        coin, older than its detection, not in an earlier record) are visible,
+        the row is written once under the unresolved key."""
+        pend = self.journal["unresolved"]
+        if not pend or DRY_RUN:
+            return
+        fills = self._query_fills(min(int(d.get("fills_since_ms") or 0) for d in pend))
+        if fills is None:
+            return
+        for d in list(pend):
+            pos = Position.from_dict(d)
+            late = self._late_fills(pos, self._new_close_fills(pos, fills))
+            if not late:
+                continue
+            pend.remove(d)
+            self._resolve_unresolved(pos, late, final=True, fills=fills)
+        self._flush_outbox()
+
+    PROVISIONAL_MAX_AGE_MS = 48 * 3600_000
+
+    def _complete_provisional(self):
+        """An exit recorded at full size from its order answer, because the
+        history did not show all of that order's fills yet. Once every fill
+        is visible the same row (same key) gets the real fee and fill time and
+        is marked source 'fills'. Price and PnL stay as written, since tax and
+        HealthMonitor counted them once; if the fills disagree with the answer
+        price the row is left for the fill audit and an alert is sent."""
+        prov = self.journal["provisional"]
+        if not prov or DRY_RUN:
+            return
+        fills = self._query_fills(min(int(p["since_ms"]) for p in prov))
+        if fills is None:
+            return
+        now = int(time.time() * 1000)
+        changed = False
+        for p in list(prov):
+            want = {int(o): (float(v[0]), float(v[1])) for o, v in p["oids"].items()}
+            dust = self._dust(p["asset"])
+            mine = [f for f in fills if f.get("coin") == p["asset"]
+                    and f.get("dir") == p["dir"] and f.get("oid") in want]
+            done = all(sum(float(f["sz"]) for f in mine if f["oid"] == o) >= sz - dust
+                       for o, (sz, _) in want.items())
+            if not done:
+                if now - int(p["created_ms"]) > self.PROVISIONAL_MAX_AGE_MS:
+                    prov.remove(p)
+                    changed = True
+                    logger.warning(f"Record {p['key']}: fills still incomplete after 48 h; "
+                                   f"left to the fill audit")
+                continue
+            prov.remove(p)
+            changed = True
+            agree = all(abs(_costs.vwap([(float(f["sz"]), float(f["px"])) for f in mine
+                                         if f["oid"] == o]) - px) <= 1e-6 * max(1.0, abs(px))
+                        for o, (_, px) in want.items())
+            if not agree:
+                self._alert(f"Record {p['key']}: fill prices differ from the order answer; "
+                            f"left for the fill audit", "record_mismatch")
+                continue
+            trade = dict(p["trade"])
+            trade["fees_usd"] = p["known_fee"] + sum(float(f.get("fee") or 0.0) for f in mine)
+            trade["exit_time_ms"] = max([int(p["known_ms"])] + [int(f["time"]) for f in mine])
+            trade["exit_price_source"] = "fills"
+            notes = [n for n in (trade.get("notes") or "").split("; ")
+                     if n and n != "fee=estimate"]
+            trade["notes"] = "; ".join(notes) or None
+            self.journal["outbox"].append({"key": p["key"], "trade": trade, "done": {}})
+        if changed:
+            self._save_state()
+            self._flush_outbox()
+
+    def _resolve_unresolved(self, pos: Position, late: list, final: bool = False,
+                            fills: Optional[list] = None):
+        """The fills of an exit recorded as unresolved have all turned up: write
+        its trades row under the same key and close the unresolved record. Its
+        size already left remaining_size_coin, so nothing else about the
+        position changes and the fills are never counted in a later exit.
+        `final`: it was the position's closing exit (the position is gone), so
+        the row carries the entry fee and the loss reaches HealthMonitor once."""
         legs = [(float(f["sz"]), float(f["px"])) for f in late]
         size, vwap = sum(sz for sz, _ in legs), _costs.vwap(legs)
         key = pos.unresolved_key
         pnl = self._compute_pnl_usd(pos, vwap, size)
         oids = sorted({f["oid"] for f in late if f.get("oid") is not None})
+        reason = pos.unresolved_reason or "exchange_close"
+        if self._stop_oids(pos) & set(oids):
+            reason = "sl_exchange"
+        notes = [f"late fill of unresolved {key}"]
+        entry_fee = 0.0
+        if final:
+            entry_fee, actual = self._entry_fee(pos, fills)
+            if not actual:
+                notes.append("entry_fee=estimate")
         trade = dict(
-            asset=pos.asset, side=self._partial_close_side(pos), size_coin=size,
+            asset=pos.asset,
+            side=self._close_side(pos) if final else self._partial_close_side(pos),
+            size_coin=size,
             size_usd=size * vwap, entry_price=pos.entry_price, exit_price=vwap,
             entry_time_ms=pos.entry_time_ms, exit_time_ms=max(int(f["time"]) for f in late),
             pnl_usd=pnl, pnl_pct=self._compute_pnl_pct(pos, vwap),
-            fees_usd=sum(float(f.get("fee") or 0.0) for f in late),
-            exit_reason="exchange_close", notes=f"late fill of unresolved {key}",
+            fees_usd=sum(float(f.get("fee") or 0.0) for f in late) + entry_fee,
+            exit_reason=reason, notes="; ".join(notes),
             strategy_type="unknown" if pos.origin == "orphan" else pos.strategy_type,
             leverage=pos.leverage, indicators_snapshot=pos.indicators_snapshot,
             run_mode="dry_run" if DRY_RUN else "live", cost=self._cost_columns(pos, None),
             record_key=key, exit_price_source="fills", exit_oids=oids)
         self.journal["outbox"].append({
             "key": key, "trade": trade, "resolve": {"record_key": key},
-            "tax": {"event_type": "trade_partial_close", "asset": pos.asset,
-                    "amount_usd": size * vwap, "pnl_usd": pnl,
+            "tax": {"event_type": "trade_close" if final else "trade_partial_close",
+                    "asset": pos.asset, "amount_usd": size * vwap, "pnl_usd": pnl,
                     "notes": f"late fill of unresolved {key}"},
+            "health": {"pnl_usd": pnl} if final else None,
             "done": {}})
         pos.seen_tids.extend(f.get("tid") for f in late)
         pos.seen_oids.extend(oids)
         pos.unresolved_key = pos.unresolved_until_ms = pos.unresolved_size = None
+        pos.unresolved_reason = None
         self._save_state()
         self._alert(f"{pos.asset}: unresolved exit {key} resolved from its late fill "
                     f"({size} @ {vwap})", "exit_resolved")
@@ -1775,12 +2021,16 @@ class OrderManager:
         closing record was already written (a whole exit recorded before flat
         could be confirmed), so nothing new is recorded here."""
         self.positions.pop(pos.asset, None)
+        self._retire_stop(pos, save=False)
+        if pos.unresolved_key:
+            self.journal["unresolved"].append(pos.to_dict())
         if reason != "slippage_rollback":
             self.__dict__.setdefault("_cooldown_until", {})[pos.asset] = \
                 time.time() + COOLDOWN_AFTER_CLOSE_MINUTES * 60
         if save:
             self._save_state()
             self._flush_outbox()
+            self._cancel_stale_stops(pos.asset)
 
     def _flush_outbox(self):
         """Hand each saved exit record to every sink that has not taken it yet.
@@ -1864,6 +2114,9 @@ class OrderManager:
         if adopted:
             self._alert(f"SYNC: adopted {len(adopted)} exchange orphan position(s): {adopted}",
                         "reconcile_orphan")
+        self._cancel_stale_stops()
+        self._complete_provisional()
+        self._resolve_finished_unresolved()
         self._protect_unprotected()
         self._flush_outbox()
         return True
@@ -1878,10 +2131,14 @@ class OrderManager:
             else:
                 logger.error(f"{pos.asset}: exchange holds the opposite direction; "
                              f"treating the managed position as closed")
+        self.__dict__.setdefault("_exch_seen", {})[pos.asset] = exch_size
         status = self._settle(pos, exch_size)
         if status == "none":
             if pos.pending_exit and self.positions.get(pos.asset) is pos:
                 self._resolve_unsold_exit(pos)
+        elif status == "partial":
+            # Some of its fills are visible: the rest is lagging, not missing.
+            self._handle_unsettled(pos, exch_size, "pending", max(grace_ms, UNSETTLED_GRACE_MS))
         elif status in ("pending", "unavailable"):
             self._handle_unsettled(pos, exch_size, status, grace_ms)
 
@@ -1938,11 +2195,13 @@ class OrderManager:
         pos.pending_exit = None
         pos.unsettled_since_ms = None
         pos.unresolved_key, pos.unresolved_until_ms, pos.unresolved_size = key, now, missing
+        pos.unresolved_reason = reason
         self.journal["outbox"].append(item)
         if exch_size <= self._dust(pos.asset):
             self._finish_position(pos, item, reason, save=False)
         self._save_state()
         self._flush_outbox()
+        self._cancel_stale_stops(pos.asset)
 
     def _intent_owns(self, asset: str, p: dict) -> bool:
         """An exchange position in the direction of a pending entry intent is
@@ -2012,11 +2271,14 @@ class OrderManager:
                     logger.error(f"{a}: hard stop {p.sl_oid} is no longer resting; replacing")
                     self._alert(f"{a}: hard stop {p.sl_oid} vanished from the exchange; "
                                 f"placing a new one", "sl_missing")
+                    p.past_sl_oids.append(int(p.sl_oid))   # it may have filled
                     p.sl_oid = None
                     retry_at.pop(a, None)
+        seen = self.__dict__.get("_exch_seen", {})
         due = [a for a, p in self.positions.items()
                if p.sl_oid is None and p.current_sl_price > 0 and not p.pending_exit
-               and p.remaining_size_coin > self._dust(a) and now >= retry_at.get(a, 0)]
+               and min(p.remaining_size_coin, seen.get(a, p.remaining_size_coin)) > self._dust(a)
+               and now >= retry_at.get(a, 0)]
         if not due:
             return
         for a in due:
