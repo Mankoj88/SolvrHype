@@ -176,3 +176,37 @@ def test_ro_connection_refuses_writes(tmp_path):
     with pytest.raises(sqlite3.OperationalError):
         conn.execute("INSERT INTO trades VALUES ('x')")
     conn.close()
+
+
+def test_exit_shortfall_uses_decision_price_when_exit_price_is_the_fill(tmp_path, monkeypatch):
+    """Rows from schema v5 on carry the fill VWAP in exit_price (audit finding 5)
+    and the decision mid in exit_decision_px. The shortfall must still be
+    measured against the decision, not come out as zero."""
+    from monitoring import trade_logger
+    db = tmp_path / "trades.db"
+    monkeypatch.setattr(trade_logger, "DB_PATH", db)
+    trade_logger.init_db()
+    o, c = _ms(1), _ms(3)
+    trade_logger.log_trade("BTC", "long_close", 1.0, 99.8, entry_price=100.0,
+                           exit_price=99.8, entry_time_ms=o + 1500, exit_time_ms=c + 900,
+                           pnl_usd=-0.2, fees_usd=0.02, exit_reason="sl",
+                           cost={"exit_decision_px": 100.0, "exit_fill_px": 99.8},
+                           record_key="BTC-1:x1", exit_price_source="fills")
+    fills = [_f(o, "BTC", "B", 100, 1, 0), _f(c, "BTC", "A", 99.8, 1, 1)]
+
+    def fake_post(payload, base_url=None, timeout=None):
+        t = payload["type"]
+        if t == "userFillsByTime":
+            return [f for f in fills if f["time"] >= payload["startTime"]]
+        if t == "userFunding":
+            return []
+        if t == "metaAndAssetCtxs":
+            return [{"universe": [{"name": "BTC"}]}, [{"dayNtlVlm": "5e8"}]]
+        raise AssertionError(t)
+
+    mod = _load()
+    monkeypatch.setattr(mod.F, "post_info", fake_post)
+    out = mod.main(["--db", str(db), "--account", ACCT, "--expect-from", "2026-06-01",
+                    "--config-since", "2026-06-26"])
+    assert out["exit_shortfall"]["per_position"]["mean"] == pytest.approx(20.0)
+    assert out["totals_matched_positions"]["logged_net_usd"] == pytest.approx(-0.22)
