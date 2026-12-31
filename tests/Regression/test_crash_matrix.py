@@ -13,6 +13,11 @@ same prices. Then, compared with the clean run:
                          order in exactly one row, nothing left unresolved
   * one row per exit     rows (and tax lines) == the clean run's; HealthMonitor
                          counted the same loss once
+  * no stale stop        a flat coin has no stop resting; an open one exactly one
+
+Scenarios with a lagging fill history (an order filled in two pieces, the
+second hidden until after the restart) and a full close by the last TP (whose
+old stop must be cancelled) are included.
 """
 import json
 import sqlite3
@@ -110,14 +115,42 @@ def _reconcile(h, is_long):
     return setup, h.restart
 
 
+def _partial_tp_lagging(h, is_long):
+    def setup():
+        h.open_pos("BTC", is_long=is_long)
+        h.fake.split["BTC"], h.fake.lag["BTC"] = 2, 1
+        h.fake.set_mid("BTC", _tp1(is_long))
+    return setup, h.cycle
+
+
+def _reconcile_lagging(h, is_long):
+    def setup():
+        h.open_pos("BTC", is_long=is_long)
+        h.fake.split["BTC"], h.fake.lag["BTC"] = 2, 1
+        h.fake.set_mid("BTC", _below_sl(is_long))
+        h.fake.trigger_stops("BTC")
+        h.fake.set_mid("BTC", 100.0)
+    return setup, h.restart
+
+
+def _last_tp_close(h, is_long):
+    def setup():
+        h.open_pos("BTC", is_long=is_long, tp_levels=[(2.5, 1.0)])
+        h.fake.set_mid("BTC", _tp1(is_long))
+    return setup, h.cycle
+
+
 SCENARIOS = {"entry": _entry, "partial_tp": _partial_tp, "full_close": _full_close,
-             "reconcile": _reconcile}
+             "reconcile": _reconcile, "partial_tp_lagging": _partial_tp_lagging,
+             "reconcile_lagging": _reconcile_lagging, "last_tp_close": _last_tp_close}
 
 
 def _recover(h):
     import time as _time
     h.restart()
-    for _ in range(3):
+    h.cycle()
+    h.fake.reveal()                         # the lagging fills become visible
+    for _ in range(2):
         h.cycle()
     later = _time.time() + 10 * 60          # past every grace period, then once more
     with pytest.MonkeyPatch.context() as mp:
@@ -165,6 +198,11 @@ def _check_invariants(h, out, base, label):
     claimed = [o for r in out["_rows"] for o in json.loads(r["exit_oids"] or "[]")]
     assert sorted(claimed) == sorted({f["oid"] for f in out["_closes"]}), \
         f"{label}: every exit order in exactly one row"
+    stops = [o for o, t in h.fake.triggers.items() if t["coin"] == "BTC"]
+    if not out["szi"]:
+        assert stops == [], f"{label}: stale stop {stops} left on a flat coin"
+    else:
+        assert len(stops) == 1, f"{label}: {len(stops)} stops resting"
     if out["szi"]:
         pos = h.om.positions.get("BTC")
         assert pos is not None, f"{label}: open on the exchange but not managed"

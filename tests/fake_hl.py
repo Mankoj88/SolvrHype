@@ -14,6 +14,12 @@ In-memory Hyperliquid fake for order-path tests. One object plays both the SDK
   query_order_by_cloid: {"status": "order", "order": {"order": {...}, "status": ...}}
     or {"status": "unknownOid"}
 
+Partial history: `split[coin] = n` makes each execution n fills of one order;
+`lag[coin] = k` hides every fill but the first of the next k executions from
+user_fills_by_time until `reveal()` (the history lags the order answer).
+cancel of an order that is not resting answers in-band:
+    statuses [{"error": "Order was never placed, already canceled, or filled. asset=0"}]
+
 Faults: `fail(method, when="before"|"after", times=1)` raises TimeoutError
 before the call does anything, or after it has taken effect (outcome unknown
 to the caller). Never touches the network.
@@ -38,6 +44,9 @@ class FakeHL:
         self._oid = 1000
         self._tid = 1
         self.calls = []            # (method, args) for every order-path call
+        self.split = {}            # coin -> fills per execution (one order, n tids)
+        self.lag = {}              # coin -> executions whose later fills are hidden
+        self.hidden = set()        # tids user_fills_by_time does not show yet
 
     # ------------------------------------------------------------ test controls
     def fail(self, method, when="before", times=1, exc=None):
@@ -63,6 +72,16 @@ class FakeHL:
         self.positions.setdefault(coin, {"szi": 0.0, "entry_px": 0.0, "leverage": leverage})
         self._execute(coin, is_long, size, reduce_only=False, cloid=None)
         return self.fills[-1]
+
+    def reveal(self):
+        self.hidden.clear()
+
+    def place_foreign_stop(self, coin, is_buy, sz, trigger_px):
+        """A reduce-only stop the bot did not place (the owner's own order)."""
+        oid = self._next_oid()
+        self.triggers[oid] = {"coin": coin, "is_buy": is_buy, "sz": float(sz),
+                              "trigger_px": float(trigger_px)}
+        return oid
 
     def szi(self, coin):
         return self.positions.get(coin, {}).get("szi", 0.0)
@@ -122,15 +141,28 @@ class FakeHL:
             self.positions.pop(coin, None)
         else:
             self.positions[coin] = pos
-        fill = {"coin": coin, "px": str(px), "sz": str(sz), "side": "B" if is_buy else "A",
-                "time": self.now_ms(), "startPosition": str(start), "dir": d,
-                "closedPnl": str(round(closed_pnl, 8)), "hash": f"0x{self._tid:064x}",
-                "oid": oid, "crossed": True, "fee": str(round(sz * px * FEE_RATE, 8)),
-                "tid": self._tid, "feeToken": "USDC"}
-        if cloid is not None:
-            fill["cloid"] = cloid
-        self._tid += 1
-        self.fills.append(fill)
+        n = max(1, int(self.split.get(coin, 1)))
+        parts = [round(sz / n, self.sz_decimals)] * (n - 1)
+        parts.append(round(sz - sum(parts), self.sz_decimals))
+        hide = self.lag.get(coin, 0) > 0
+        if hide:
+            self.lag[coin] -= 1
+        run = start
+        for i, part in enumerate(p for p in parts if p > 0):
+            fill = {"coin": coin, "px": str(px), "sz": str(part),
+                    "side": "B" if is_buy else "A",
+                    "time": self.now_ms(), "startPosition": str(run), "dir": d,
+                    "closedPnl": str(round(closed_pnl * part / sz, 8)),
+                    "hash": f"0x{self._tid:064x}", "oid": oid, "crossed": True,
+                    "fee": str(round(part * px * FEE_RATE, 8)),
+                    "tid": self._tid, "feeToken": "USDC"}
+            if cloid is not None:
+                fill["cloid"] = cloid
+            if hide and i > 0:
+                self.hidden.add(self._tid)
+            self._tid += 1
+            run = round(run + (part if is_buy else -part), 10)
+            self.fills.append(fill)
         return sz, oid
 
     def _ioc(self, coin, is_buy, sz, reduce_only, cloid):
@@ -194,8 +226,14 @@ class FakeHL:
 
     def cancel(self, name, oid):
         self.calls.append(("cancel", (name, oid)))
-        self.triggers.pop(oid, None)
-        return {"status": "ok", "response": {"type": "cancel", "data": {"statuses": ["success"]}}}
+        self._fault("cancel", "before")
+        if self.triggers.pop(oid, None) is None:
+            r = {"status": "ok", "response": {"type": "cancel", "data": {"statuses": [
+                {"error": "Order was never placed, already canceled, or filled. asset=0"}]}}}
+        else:
+            r = {"status": "ok", "response": {"type": "cancel", "data": {"statuses": ["success"]}}}
+        self._fault("cancel", "after")
+        return r
 
     # ---------------------------------------------------------------- Info API
     def user_state(self, address, dex=""):
@@ -210,7 +248,8 @@ class FakeHL:
     def user_fills_by_time(self, address, start_time, end_time=None, aggregate_by_time=False):
         self._fault("user_fills_by_time", "before")
         out = [f for f in self.fills if f["time"] >= start_time
-               and (end_time is None or f["time"] <= end_time)]
+               and (end_time is None or f["time"] <= end_time)
+               and f["tid"] not in self.hidden]
         return [dict(f) for f in out[:2000]]
 
     def user_fills(self, address):
