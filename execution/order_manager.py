@@ -403,10 +403,11 @@ class OrderManager:
 
             for asset, intent in list(self.journal["pending_entries"].items()):
                 self._isolated(asset, self._resolve_pending_entry, intent, exch.get(asset))
-            # No grace here: what left the exchange before a (re)start or since
-            # the last reconcile has had time to reach the fill history.
+            # At startup no grace: what left the exchange while the bot was down
+            # has had time to reach the fill history.
+            grace = UNSETTLED_GRACE_MS if periodic else 0
             for asset, pos in list(self.positions.items()):
-                self._isolated(asset, self._sync_position, pos, exch.get(asset), 0)
+                self._isolated(asset, self._sync_position, pos, exch.get(asset), grace)
 
             imported_assets = [a for a, p in exch.items()
                                if a not in self.positions

@@ -218,7 +218,7 @@ def test_ghost_without_any_fill_is_an_unresolved_alerted_record(monkeypatch, mak
     om = make_om(user_state=_empty_state())
     om.info.user_fills_by_time = MagicMock(return_value=[])
 
-    om._reconcile_with_exchange(periodic=True)
+    om._reconcile_with_exchange(periodic=False)   # startup: the bot was down
 
     assert "BTC" not in om.positions, "an exit with no fill is not managed any more"
     with sqlite3.connect(trade_logger.DB_PATH) as c:
