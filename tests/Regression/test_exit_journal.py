@@ -215,21 +215,17 @@ def test_db_rejects_a_second_row_for_the_same_exit(harness):
 
 
 def test_migration_keeps_existing_duplicate_rows(monkeypatch, tmp_path):
-    """An existing DB that already holds duplicate rows migrates losslessly."""
+    """An existing v4 DB that already holds duplicate rows migrates losslessly."""
     from monitoring import trade_logger
+    from tests.Regression.test_schema_migrations import _make_db
     db = tmp_path / "old.db"
-    monkeypatch.setattr(trade_logger, "DB_PATH", db)
-    trade_logger.init_db()
+    _make_db(db, 4, rows=0)
     with sqlite3.connect(db) as c:
-        c.execute("PRAGMA user_version = 4")
-        cols = {r[1] for r in c.execute("PRAGMA table_info(trades)")}
-        for col in ("record_key", "exit_price_source", "exit_oids"):
-            if col in cols:
-                pytest.fail("test DB must start at v4")
         for _ in range(2):
             c.execute("INSERT INTO trades (asset, side, size_coin, size_usd, entry_time_utc, "
                       "exit_time_utc, pnl_usd) VALUES ('BTC', 'long_close', 1, 100, "
                       "'2026-01-01T00:00:00+00:00', '2026-01-01T01:00:00+00:00', 1.5)")
+    monkeypatch.setattr(trade_logger, "DB_PATH", db)
     trade_logger.init_db()
     with sqlite3.connect(db) as c:
         assert c.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 2
