@@ -251,7 +251,7 @@ def test_price_error_retry_uses_more_aggressive_rounding(monkeypatch, om):
     monkeypatch.setattr("notifications.telegram.notify_critical_error", MagicMock())
     seen = []
 
-    def fake_order(asset, is_buy, sz, px, order_type, reduce_only=False):
+    def fake_order(asset, is_buy, sz, px, order_type, reduce_only=False, cloid=None):
         seen.append(px)
         return _inband_error("Order has invalid price.") if len(seen) == 1 else _resting(oid=888)
 
@@ -272,7 +272,7 @@ def test_transient_error_retries_same_value(monkeypatch, om):
     monkeypatch.setattr("notifications.telegram.notify_critical_error", MagicMock())
     seen = []
 
-    def fake_order(asset, is_buy, sz, px, order_type, reduce_only=False):
+    def fake_order(asset, is_buy, sz, px, order_type, reduce_only=False, cloid=None):
         seen.append(px)
         if len(seen) == 1:
             raise RuntimeError("network timeout")

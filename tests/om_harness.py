@@ -87,7 +87,7 @@ def harness(monkeypatch, tmp_path):
                  tp_levels=None, sl_pct=1.0):
         """Open on the fake exchange and hand the position to the manager, the
         way a successful execute_entry leaves it (hard SL resting)."""
-        from execution.order_manager import Position, _normalize_tp_levels
+        from execution.order_manager import Position, _normalize_tp_levels, _new_stop_cloid
         strategy = strategy or ("spot" if is_long else "derivative")
         fake.set_mid(coin, px)
         fake.market_open(coin, is_long, size)
@@ -101,7 +101,7 @@ def harness(monkeypatch, tmp_path):
                        leverage=1, is_long=is_long, sl_mode="pct")
         resp = fake.order(coin, not is_long, size, sl,
                           {"trigger": {"isMarket": True, "triggerPx": sl, "tpsl": "sl"}},
-                          reduce_only=True)
+                          reduce_only=True, cloid=_new_stop_cloid())
         pos.sl_oid = resp["response"]["data"]["statuses"][0]["resting"]["oid"]
         h.om.positions[coin] = pos
         h.om._save_state()

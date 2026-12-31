@@ -73,6 +73,20 @@ def _new_cloid() -> str:
     return "0x" + uuid.uuid4().hex
 
 
+# Every stop the bot places carries a cloid with this prefix, so a resting
+# trigger can be proven to be the bot's: only those are ever adopted as a
+# position's stop or cancelled. The owner's own orders are never touched.
+BOT_STOP_CLOID_PREFIX = "0x534c0000"
+
+
+def _new_stop_cloid() -> str:
+    return BOT_STOP_CLOID_PREFIX + uuid.uuid4().hex[:24]
+
+
+def _is_bot_stop(order: dict) -> bool:
+    return str(order.get("cloid") or "").lower().startswith(BOT_STOP_CLOID_PREFIX)
+
+
 def _parse_order_response(result) -> tuple:
     """Classify an SDK order answer.
 
@@ -199,6 +213,8 @@ class Position:
     unresolved_until_ms: Optional[int] = None     # its fill, when it shows, is older
     unresolved_size: Optional[float] = None       # and adds up to at most this size
     unresolved_reason: Optional[str] = None
+    unresolved_cloid: Optional[str] = None        # the unresolved exit's own order, when known
+    unresolved_oids: list = field(default_factory=list)
     past_sl_oids: list = field(default_factory=list)  # earlier stops: their fills are stop exits
 
     def __post_init__(self):
@@ -350,7 +366,8 @@ class OrderManager:
         _atomic_write(self.STATE_FILE, text)
         _atomic_write(self._backup_file(), text)
 
-    def _live_sl_orders(self, closing_side: Optional[dict] = None) -> Optional[dict[str, int]]:
+    def _live_sl_orders(self, closing_side: Optional[dict] = None,
+                        tracked: Optional[dict] = None) -> Optional[dict[str, int]]:
         """Map asset → oid of a LIVE resting reduce-only trigger (stop-loss) order
         on the exchange, queried via frontend_open_orders (the basic open_orders
         endpoint does NOT carry reduceOnly/isTrigger, so it can't identify an SL).
@@ -385,8 +402,11 @@ class OrderManager:
                 coin, oid = o.get("coin"), o.get("oid")
                 if coin is None or oid is None:
                     continue
-                if int(oid) in stale:
-                    continue            # a closed position's stop: never adopted
+                if (tracked or {}).get(coin) == int(oid):
+                    live[coin] = int(oid)   # the stop the position already holds
+                    continue
+                if int(oid) in stale or not _is_bot_stop(o):
+                    continue            # a retired stop, or one the bot did not place
                 want = (closing_side or {}).get(coin)
                 if want and o.get("side") and o.get("side") != want:
                     continue            # would not close this position: not its stop
@@ -461,6 +481,7 @@ class OrderManager:
             self._complete_provisional()
             self._resolve_finished_unresolved()
             self._sync_stop_losses(list(self.positions), tag)
+            self._sweep_bot_stops()
             self._save_state()
             self._flush_outbox()
 
@@ -479,8 +500,9 @@ class OrderManager:
         no hard SL. On an open-orders query failure (None) skip the sync: keep the
         existing sl_oid + the soft SL and retry later, rather than risk placing a
         duplicate SL on top of a live one."""
-        live_sl = self._live_sl_orders({
-            a: ("A" if p.is_long else "B") for a, p in self.positions.items()})
+        live_sl = self._live_sl_orders(
+            {a: ("A" if p.is_long else "B") for a, p in self.positions.items()},
+            {a: p.sl_oid for a, p in self.positions.items() if p.sl_oid is not None})
         if live_sl is None:
             logger.warning(
                 f"{tag}: open-orders query unavailable — skipping SL sync this "
@@ -503,8 +525,7 @@ class OrderManager:
                     f"{tag}: no live SL for {asset} — placing one "
                     f"@ ${pos.current_sl_price:.4f}."
                 )
-                size = min(pos.remaining_size_coin,
-                           self.__dict__.get("_exch_seen", {}).get(asset, pos.remaining_size_coin))
+                size = self._stop_size(pos)
                 if size <= self._dust(asset):
                     continue        # flat on the exchange, awaiting its fills: no stop
                 pos.sl_oid = self._place_stop_loss(asset, size, pos.current_sl_price, pos.is_long)
@@ -1037,6 +1058,7 @@ class OrderManager:
                 px,                     # limit_px → float_to_wire (must be float, not str)
                 {"trigger": {"isMarket": True, "triggerPx": px, "tpsl": "sl"}},
                 reduce_only=True,
+                cloid=Cloid.from_str(_new_stop_cloid()),
             )
         except Exception as e:
             # Transport/signing exception — transient, retry the same value.
@@ -1128,6 +1150,13 @@ class OrderManager:
 
     _GONE = ("never placed", "already canceled", "already cancelled", "filled")
 
+    def _stop_size(self, pos: Position) -> float:
+        """Size a new hard stop covers: what the bot manages, but never more
+        than this position's last synced exchange size (an exit awaiting its
+        fills may already have made it flat)."""
+        seen = self.__dict__.get("_exch_seen", {}).get(pos.position_id)
+        return pos.remaining_size_coin if seen is None else min(pos.remaining_size_coin, seen)
+
     @staticmethod
     def _stop_oids(pos: Position) -> set:
         return ({pos.sl_oid} if pos.sl_oid is not None else set()) | set(pos.past_sl_oids)
@@ -1151,6 +1180,39 @@ class OrderManager:
         if save:
             self._save_state()
             self._cancel_stale_stops(pos.asset)
+
+    def _sweep_bot_stops(self):
+        """A stop the bot placed (bot cloid) on a coin it no longer manages, or
+        beside the stop a position already holds, is stale even if the journal
+        never learned of it (e.g. lost before this version): mark and cancel it.
+        A coin whose position has no stop recorded is left alone, so a stop
+        placed just before a crash is adopted, never cancelled."""
+        info = getattr(self, "info", None)
+        if DRY_RUN or info is None:
+            return
+        try:
+            orders = [o for o in info.frontend_open_orders(HYPERLIQUID_ACCOUNT) or []
+                      if o.get("reduceOnly") and o.get("isTrigger") and _is_bot_stop(o)]
+        except Exception as e:
+            logger.warning(f"Open orders unreadable; stale-stop sweep skipped: {e}")
+            return
+        stale = self._stale_oids()
+        added = False
+        for o in orders:
+            coin, oid = o.get("coin"), int(o["oid"])
+            pos = self.positions.get(coin)
+            if oid in stale or coin in self.journal["pending_entries"]:
+                continue
+            if pos is None or (pos.sl_oid is not None and pos.sl_oid != oid):
+                self.journal["stale_stops"].append(
+                    {"asset": coin, "oid": oid, "position_id": None,
+                     "since_ms": int(time.time() * 1000)})
+                stale.add(oid)
+                added = True
+                logger.warning(f"{coin}: bot stop {oid} is held by no position; cancelling")
+        if added:
+            self._save_state()
+            self._cancel_stale_stops()
 
     def _cancel_stale_stops(self, asset: Optional[str] = None) -> bool:
         """Cancel every stale stop (of `asset`, or all). Success, or the
@@ -1373,11 +1435,11 @@ class OrderManager:
 
     def _apply_be_stop(self, pos: Position):
         """Move the stop to breakeven after a TP that asks for it. The flag is
-        saved with the TP itself, so a crash in between still moves it later."""
+        saved with the TP itself, so a crash in between still moves it later;
+        it stays set (retried next cycle) while the new stop cannot be placed."""
         if not pos.be_stop_pending or self.positions.get(pos.asset) is not pos:
             return
-        self._update_stop_loss(pos, pos.entry_price)
-        pos.be_stop_pending = False
+        pos.be_stop_pending = not self._update_stop_loss(pos, pos.entry_price)
         self._save_state()
 
     def _exchange_size(self, asset: str) -> Optional[float]:
@@ -1394,24 +1456,32 @@ class OrderManager:
         p = positions.get(asset)
         return abs(float(p["szi"])) if p else 0.0
 
-    def _update_stop_loss(self, pos: Position, new_sl_price: float):
-        if pos.sl_oid:
-            self._retire_stop(pos)
-
+    def _update_stop_loss(self, pos: Position, new_sl_price: float) -> bool:
+        """Move the hard stop: place the new one FIRST and retire the old one
+        only once the new one rests, so the position is never without a stop.
+        The soft SL moves at once. Returns False when the new stop could not be
+        placed (the old one is kept)."""
         remaining_size = self._round_size(pos.asset, pos.remaining_size_coin)
         if remaining_size <= 0:
             logger.warning(f"No remaining size for {pos.asset}, skip SL update")
-            return
+            return True
 
+        pos.current_sl_price = new_sl_price
         if DRY_RUN:
             logger.info(f"[DRY_RUN] Update SL {pos.asset}: → ${new_sl_price:.4f}")
-            pos.current_sl_price = new_sl_price
-            return
+            return True
 
         new_oid = self._place_stop_loss(pos.asset, remaining_size, new_sl_price, pos.is_long)
-        pos.current_sl_price = new_sl_price
+        if new_oid is None:
+            logger.error(f"BE_STOP {pos.asset}: new stop not placed; old stop kept, retry next cycle")
+            return False
+        if pos.sl_oid:
+            self._retire_stop(pos, save=False)
         pos.sl_oid = new_oid
+        self._save_state()
+        self._cancel_stale_stops(pos.asset)
         logger.info(f"📐 BE_STOP {pos.asset}: SL → ${new_sl_price:.4f} (size={remaining_size})")
+        return True
     def _is_position_flat(self, asset: str) -> Optional[bool]:
         """Re-query the exchange and report whether `asset` has no open position.
 
@@ -1616,22 +1686,29 @@ class OrderManager:
             return 1e-9
 
     def _settle(self, pos: Position, exch_size: Optional[float], reason: Optional[str] = None,
-                response_fills: Optional[list] = None) -> str:
+                response_fills: Optional[list] = None, settle_now: bool = False) -> str:
         """Record what the exchange has sold of `pos` and bring the position in
         line, one durable save per exit, then hand each record to the outbox.
 
         New closing fills are attributed by ORDER, never by time alone: the
-        pending exit's own order (its cloid / oid), the resting stop (sl_oid),
-        the late fill of an unresolved record (oldest first, up to its size),
-        and anything else. Each is its own exit with its own key, so a stop that
-        fills while a TP answer is lost is two records, not one blended one.
+        order of an open unresolved record (held aside until all of its fills
+        are visible), the pending exit's own order (its cloid / oid), the
+        position's stops (current and earlier sl_oids), and anything else. Each
+        is its own exit with its own key, so a stop that fills while a TP answer
+        is lost is two records, not one blended one.
+
+        The history can lag the exchange. Nothing is recorded until what is
+        visible (or an order answer) explains everything that left; a partial
+        record would mark the order seen and lose its later fills. With
+        `settle_now` (the grace has passed) the orders that are complete are
+        recorded and the one still lagging becomes an unresolved record that
+        remembers its order, resolved once its fills add up.
 
         exch_size       size still open on the exchange (None: unknown, so the
                         sale is recorded but the position is never closed here)
-        response_fills  [(size, price, oid)] from order answers; used only when
-                        the fill history has nothing for this exit (yet)
-        Returns "none" (nothing new sold), "recorded", "pending" (sold, no fill
-        data yet) or "unavailable" (fill history unreadable, nothing to go on).
+        response_fills  [(size, price, oid)] from order answers
+        Returns "none", "recorded", "partial" (some fills visible, the rest
+        lagging), "pending" (sold, no fill data yet) or "unavailable".
         """
         dust = self._dust(pos.asset)
         matched = False
@@ -1643,40 +1720,39 @@ class OrderManager:
                     return "recorded"
                 if not pos.unresolved_key:
                     return "none"
-                matched = True      # only look for the late fill of the unresolved exit
+                matched = True      # only look for the fills of the unresolved exit
 
         fills = self._query_fills(pos.fills_since_ms)
         new = self._new_close_fills(pos, fills) if fills is not None else []
+        resolved = self._try_resolve(pos, new, fills) if pos.unresolved_key else False
+        if resolved:
+            new = self._new_close_fills(pos, fills)
+        held = self._held_fills(pos, new) if pos.unresolved_key else []
+        new = [f for f in new if f not in held]
+        if matched:
+            return "recorded" if resolved else "none"
+
         pending = pos.pending_exit or {}
         stop_oids = self._stop_oids(pos)
         stop = [f for f in new if f.get("oid") in stop_oids]
         rest = [f for f in new if f not in stop]
         mine = self._pending_fills(pending, rest, response_fills)
         other = [f for f in rest if f not in mine]
-        resolved = False
-        if pos.unresolved_key:
-            late = self._late_fills(pos, other + stop)
-            if late:
-                self._resolve_unresolved(pos, late)
-                resolved = True
-                other = [f for f in other if f not in late]
-                stop = [f for f in stop if f not in late]
-        if matched:
-            return "recorded" if resolved else "none"
+
         if exch_size is not None and fills is not None:
-            # The history can lag the exchange: an order's later fills may not be
-            # visible yet. Record nothing until what is visible (or an order
-            # answer) explains everything that left; otherwise a partial record
-            # would mark the order seen and its later fills would be lost.
             drop = pos.remaining_size_coin - exch_size
             covered = sum(float(f["sz"]) for f in mine + other + stop)
-            for oid, (sz, _px) in self._answered(response_fills if pending else None).items():
+            answered = self._answered(response_fills if pending else None)
+            for oid, (sz, _px) in answered.items():
                 seen = sum(float(f["sz"]) for f in mine if f.get("oid") == oid)
                 covered += max(0.0, sz - seen)
             if not mine and pending and response_fills and \
                     all(o is None for _, _, o in response_fills):
                 covered += sum(sz for sz, _, _ in response_fills)
             if covered < drop - dust:
+                if settle_now:
+                    self._settle_lagging(pos, exch_size, fills, mine, other, stop, reason)
+                    return "recorded"
                 if resolved:
                     return "recorded"
                 logger.info(f"{pos.asset}: {drop} left the exchange, fills explain {covered} "
@@ -1699,13 +1775,81 @@ class OrderManager:
                 groups.append((None, reason, False))
             else:
                 return "unavailable" if fills is None else "pending"
+        self._record_groups(pos, exch_size, fills, groups, response_fills, reason)
+        return "recorded"
+
+    def _record_groups(self, pos, exch_size, fills, groups, response_fills, reason):
         groups.sort(key=lambda g: min(int(f["time"]) for f in g[0]) if g[0] else 1 << 62)
         for group, group_reason, is_pending in groups:
             if self.positions.get(pos.asset) is not pos:
                 break
             self._record_exit(pos, exch_size, fills, group, response_fills,
                               group_reason or reason, is_pending)
-        return "recorded"
+
+    def _settle_lagging(self, pos, exch_size, fills, mine, other, stop, reason):
+        """The grace has passed and the visible fills still do not explain the
+        drop. The order most likely still lagging (the pending exit, else the
+        stop, else the other fills) becomes ONE unresolved record that keeps
+        its order's identity and its visible fills; every other order, whose
+        fills are complete, is recorded now."""
+        pending = pos.pending_exit or {}
+        groups, lag, ident = [], [], {"cloid": None, "oids": []}
+        if pending:
+            lag = mine
+            ident["cloid"] = pending.get("cloid")
+            ident["oids"] = sorted({f["oid"] for f in mine if f.get("oid") is not None})
+            if other:
+                groups.append((other, "exchange_close", False))
+            if stop:
+                groups.append((stop, "sl_exchange", False))
+        elif stop:
+            lag = stop
+            ident["oids"] = sorted(self._stop_oids(pos))
+            if other:
+                groups.append((other, reason, False))
+        elif other:
+            lag = other
+            ident["oids"] = sorted({f["oid"] for f in other if f.get("oid") is not None})
+        if groups:
+            # Recorded before the unresolved part: the pending intent keeps its
+            # sequence number for the unresolved key.
+            self._record_groups(pos, None if lag or pending else exch_size, fills,
+                                groups, None, reason)
+        if self.positions.get(pos.asset) is pos:
+            self._make_unresolved(pos, exch_size, ident)
+
+    def _held_fills(self, pos: Position, fills: list) -> list:
+        """Visible fills of the open unresolved record's own order."""
+        cloid = str(pos.unresolved_cloid or "").lower()
+        oids = set(pos.unresolved_oids or [])
+        if not cloid and not oids:
+            return []
+        return [f for f in fills
+                if (cloid and str(f.get("cloid") or "").lower() == cloid)
+                or f.get("oid") in oids]
+
+    def _try_resolve(self, pos: Position, new: list, fills: Optional[list],
+                     final: bool = False) -> bool:
+        """Resolve the open unresolved record once all of its fills are
+        visible: by its order identity when it has one, else (an exit the bot
+        did not send) the oldest closing fills before its detection, up to its
+        size. Returns True when resolved."""
+        if pos.unresolved_cloid and not pos.unresolved_oids \
+                and not any("cloid" in f for f in new):
+            _st, oid = self._query_order(pos.unresolved_cloid)
+            if oid is not None:
+                pos.unresolved_oids = [oid]
+        if pos.unresolved_cloid or pos.unresolved_oids:
+            held = self._held_fills(pos, new)
+            cap = pos.unresolved_size or 0.0
+            ready = held and sum(float(f["sz"]) for f in held) >= cap - self._dust(pos.asset)
+            late = held if ready else []
+        else:
+            late = self._late_fills(pos, new)
+        if not late:
+            return False
+        self._resolve_unresolved(pos, late, final=final, fills=fills)
+        return True
 
     @staticmethod
     def _answered(response_fills: Optional[list]) -> dict:
@@ -1906,11 +2050,11 @@ class OrderManager:
             return
         for d in list(pend):
             pos = Position.from_dict(d)
-            late = self._late_fills(pos, self._new_close_fills(pos, fills))
-            if not late:
-                continue
-            pend.remove(d)
-            self._resolve_unresolved(pos, late, final=True, fills=fills)
+            i = pend.index(d)
+            pend.remove(d)          # leaves in the same save that queues its record
+            if not self._try_resolve(pos, self._new_close_fills(pos, fills), fills,
+                                     final=bool(d.get("_closing"))):
+                pend.insert(i, d)
         self._flush_outbox()
 
     PROVISIONAL_MAX_AGE_MS = 48 * 3600_000
@@ -2010,20 +2154,23 @@ class OrderManager:
         pos.seen_tids.extend(f.get("tid") for f in late)
         pos.seen_oids.extend(oids)
         pos.unresolved_key = pos.unresolved_until_ms = pos.unresolved_size = None
-        pos.unresolved_reason = None
+        pos.unresolved_reason = pos.unresolved_cloid = None
+        pos.unresolved_oids = []
         self._save_state()
         self._alert(f"{pos.asset}: unresolved exit {key} resolved from its late fill "
                     f"({size} @ {vwap})", "exit_resolved")
 
     def _finish_position(self, pos: Position, item: Optional[dict], reason: Optional[str],
-                         save: bool = True):
+                         save: bool = True, closing_unresolved: bool = False):
         """Remove a position that is flat on the exchange. With item None its
         closing record was already written (a whole exit recorded before flat
         could be confirmed), so nothing new is recorded here."""
         self.positions.pop(pos.asset, None)
         self._retire_stop(pos, save=False)
         if pos.unresolved_key:
-            self.journal["unresolved"].append(pos.to_dict())
+            # closing: the unresolved exit itself made the position flat, so its
+            # row will be the closing record; otherwise a later exit was.
+            self.journal["unresolved"].append({**pos.to_dict(), "_closing": closing_unresolved})
         if reason != "slippage_rollback":
             self.__dict__.setdefault("_cooldown_until", {})[pos.asset] = \
                 time.time() + COOLDOWN_AFTER_CLOSE_MINUTES * 60
@@ -2118,6 +2265,7 @@ class OrderManager:
         self._complete_provisional()
         self._resolve_finished_unresolved()
         self._protect_unprotected()
+        self._sweep_bot_stops()
         self._flush_outbox()
         return True
 
@@ -2131,7 +2279,7 @@ class OrderManager:
             else:
                 logger.error(f"{pos.asset}: exchange holds the opposite direction; "
                              f"treating the managed position as closed")
-        self.__dict__.setdefault("_exch_seen", {})[pos.asset] = exch_size
+        self.__dict__.setdefault("_exch_seen", {})[pos.position_id] = exch_size
         status = self._settle(pos, exch_size)
         if status == "none":
             if pos.pending_exit and self.positions.get(pos.asset) is pos:
@@ -2173,6 +2321,14 @@ class OrderManager:
             return
         if now - pos.unsettled_since_ms < grace_ms:
             return
+        self._settle(pos, exch_size, settle_now=True)
+
+    def _make_unresolved(self, pos: Position, exch_size: float, ident: dict):
+        """Record what left the exchange without (all of) its fills as ONE
+        unresolved record, alerted, with no invented price. It keeps the
+        identity of its order so that its fills, once visible, resolve it and
+        are never counted in another exit."""
+        now = int(time.time() * 1000)
         missing = pos.remaining_size_coin - exch_size
         reason = (pos.pending_exit or {}).get("reason") or "exchange_close"
         seq = (pos.pending_exit or {}).get("seq") or pos.exit_seq + 1
@@ -2181,10 +2337,10 @@ class OrderManager:
             record_key=key, asset=pos.asset, position_id=pos.position_id,
             side=self._close_side(pos), size_coin=missing, entry_price=pos.entry_price,
             entry_time_ms=pos.entry_time_ms, detected_at_ms=now, reason=reason,
-            notes="no matching exchange fill found; exit price unknown")}
-        self._alert(f"⚠️ {pos.asset}: {missing} left the exchange with no matching fill. "
-                    f"Kept as an unresolved record (no price invented); the loss limits "
-                    f"do not include it.", "exit_unresolved")
+            notes="exchange fills not (all) visible; exit price unknown")}
+        self._alert(f"⚠️ {pos.asset}: {missing} left the exchange without all of its fills "
+                    f"visible. Kept as an unresolved record (no price invented); the loss "
+                    f"limits include it once its fills appear.", "exit_unresolved")
         pe = pos.pending_exit or {}
         if pe.get("kind") == "partial":     # the TP did sell: never sell it again
             pos.tp_hit_count = pe.get("tp_count", pos.tp_hit_count + 1)
@@ -2196,9 +2352,10 @@ class OrderManager:
         pos.unsettled_since_ms = None
         pos.unresolved_key, pos.unresolved_until_ms, pos.unresolved_size = key, now, missing
         pos.unresolved_reason = reason
+        pos.unresolved_cloid, pos.unresolved_oids = ident.get("cloid"), list(ident.get("oids") or [])
         self.journal["outbox"].append(item)
         if exch_size <= self._dust(pos.asset):
-            self._finish_position(pos, item, reason, save=False)
+            self._finish_position(pos, item, reason, save=False, closing_unresolved=True)
         self._save_state()
         self._flush_outbox()
         self._cancel_stale_stops(pos.asset)
@@ -2274,11 +2431,9 @@ class OrderManager:
                     p.past_sl_oids.append(int(p.sl_oid))   # it may have filled
                     p.sl_oid = None
                     retry_at.pop(a, None)
-        seen = self.__dict__.get("_exch_seen", {})
         due = [a for a, p in self.positions.items()
                if p.sl_oid is None and p.current_sl_price > 0 and not p.pending_exit
-               and min(p.remaining_size_coin, seen.get(a, p.remaining_size_coin)) > self._dust(a)
-               and now >= retry_at.get(a, 0)]
+               and self._stop_size(p) > self._dust(a) and now >= retry_at.get(a, 0)]
         if not due:
             return
         for a in due:

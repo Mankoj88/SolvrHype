@@ -217,6 +217,8 @@ class FakeHL:
             oid = self._next_oid()
             self.triggers[oid] = {"coin": name, "is_buy": is_buy, "sz": float(sz),
                                   "trigger_px": float(order_type["trigger"]["triggerPx"])}
+            if cloid is not None:
+                self.triggers[oid]["cloid"] = _cloid_str(cloid)
             r = {"status": "ok", "response": {"type": "order", "data": {"statuses": [
                 {"resting": {"oid": oid}}]}}}
         else:
@@ -260,7 +262,9 @@ class FakeHL:
         self._fault("frontend_open_orders", "before")
         return [{"coin": t["coin"], "oid": oid, "reduceOnly": True, "isTrigger": True,
                  "sz": str(t["sz"]), "triggerPx": str(t["trigger_px"]),
-                 "side": "B" if t["is_buy"] else "A"} for oid, t in self.triggers.items()]
+                 "side": "B" if t["is_buy"] else "A",
+                 **({"cloid": t["cloid"]} if t.get("cloid") else {})}
+                for oid, t in self.triggers.items()]
 
     def query_order_by_cloid(self, user, cloid):
         self._fault("query_order_by_cloid", "before")

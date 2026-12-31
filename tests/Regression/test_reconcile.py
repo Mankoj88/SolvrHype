@@ -52,13 +52,18 @@ def _empty_state():
     return {"marginSummary": {"accountValue": "1000.0"}, "assetPositions": []}
 
 
-def _sl_order(coin="BTC", oid=888):
-    """A live resting reduce-only trigger (stop-loss) order, frontend shape."""
-    return {
+def _sl_order(coin="BTC", oid=888, bot=True):
+    """A live resting reduce-only trigger (stop-loss) order, frontend shape.
+    The bot's own stops carry a cloid with BOT_STOP_CLOID_PREFIX."""
+    from execution.order_manager import _new_stop_cloid
+    o = {
         "coin": coin, "oid": oid, "reduceOnly": True, "isTrigger": True,
         "orderType": "Stop Market", "side": "A", "sz": "0.4",
         "triggerPx": "95.0", "limitPx": "95.0",
     }
+    if bot:
+        o["cloid"] = _new_stop_cloid()
+    return o
 
 
 @pytest.fixture
@@ -115,6 +120,19 @@ def test_live_sl_adopted_not_replaced(monkeypatch, make_om):
     assert om.positions["BTC"].sl_oid == 888, "must adopt the live SL's oid"
     om._place_stop_loss.assert_not_called()      # core: no re-place
     om.exchange.cancel.assert_not_called()        # core: no blank/cancel
+
+
+def test_trigger_the_bot_did_not_place_is_never_adopted(monkeypatch, make_om):
+    """The owner's own reduce-only stop on the coin is not the position's
+    stop: the bot places its own and never cancels the owner's."""
+    monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
+    om = make_om(user_state=_open_state(), open_orders=[_sl_order(oid=888, bot=False)])
+
+    om._reconcile_with_exchange(periodic=True)
+
+    assert om.positions["BTC"].sl_oid == 4242, "places the bot's own stop"
+    om._place_stop_loss.assert_called_once()
+    om.exchange.cancel.assert_not_called()
 
 
 def test_no_live_sl_places_one(monkeypatch, make_om):
