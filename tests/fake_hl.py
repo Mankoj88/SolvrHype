@@ -33,26 +33,36 @@ class FakeHL:
         self.triggers = {}         # oid -> {"coin", "is_buy", "sz", "trigger_px"}
         self.fill_fraction = {}    # coin -> fraction of an IOC order that fills
         self.reject_next = {}      # coin -> in-band error text for the next IOC
+        self.slippage = {}         # coin -> fraction: buys fill above, sells below the mid
         self._faults = []          # [method, when, times]
         self._oid = 1000
         self._tid = 1
         self.calls = []            # (method, args) for every order-path call
 
     # ------------------------------------------------------------ test controls
-    def fail(self, method, when="before", times=1):
-        self._faults.append([method, when, times])
+    def fail(self, method, when="before", times=1, exc=None):
+        self._faults.append([method, when, times, exc])
 
     def _fault(self, method, when):
         for f in self._faults:
             if f[0] == method and f[1] == when and f[2] > 0:
                 f[2] -= 1
-                raise TimeoutError(f"injected {when}-fault in {method}")
+                raise f[3] if f[3] is not None else TimeoutError(
+                    f"injected {when}-fault in {method}")
 
     def now_ms(self):
         return int(time.time() * 1000)
 
     def set_mid(self, coin, px):
         self.mids[coin] = float(px)
+
+    def open_external(self, coin, is_long, size, px, leverage=1):
+        """A position opened outside the bot (manual trade): fills, no cloid."""
+        self.set_mid(coin, px)
+        self.update_leverage(leverage, coin)
+        self.positions.setdefault(coin, {"szi": 0.0, "entry_px": 0.0, "leverage": leverage})
+        self._execute(coin, is_long, size, reduce_only=False, cloid=None)
+        return self.fills[-1]
 
     def szi(self, coin):
         return self.positions.get(coin, {}).get("szi", 0.0)
@@ -81,8 +91,11 @@ class FakeHL:
         return self._oid
 
     def _execute(self, coin, is_buy, sz, reduce_only, cloid, oid=None, px=None):
-        """Fill up to `sz` at the mid; returns the filled size."""
-        px = float(px if px is not None else self.mids[coin])
+        """Fill up to `sz` at the mid (moved by `slippage`); returns (size, oid)."""
+        if px is None:
+            slip = self.slippage.get(coin, 0.0)
+            px = self.mids[coin] * (1 + slip if is_buy else 1 - slip)
+        px = float(px)
         pos = self.positions.get(coin, {"szi": 0.0, "entry_px": 0.0, "leverage": 1})
         start = pos["szi"]
         if reduce_only:
@@ -137,7 +150,7 @@ class FakeHL:
             return {"status": "ok", "response": {"type": "order", "data": {"statuses": [
                 {"error": "Order could not immediately match against any resting orders. asset=0"}]}}}
         return {"status": "ok", "response": {"type": "order", "data": {"statuses": [
-            {"filled": {"totalSz": str(filled), "avgPx": str(self.mids[coin]), "oid": oid}}]}}}
+            {"filled": {"totalSz": str(filled), "avgPx": self.fills[-1]["px"], "oid": oid}}]}}}
 
     # ------------------------------------------------------------ Exchange API
     def update_leverage(self, leverage, name, is_cross=True):

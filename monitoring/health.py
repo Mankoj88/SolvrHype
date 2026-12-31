@@ -38,6 +38,7 @@ class HealthMonitor:
         self.halt_reason = None
         self.open_positions_count = 0
         self.last_signal_time = None
+        self._applied_exit_keys = set()
     
     def heartbeat(self):
         self.last_loop_time = time.time()
@@ -57,7 +58,14 @@ class HealthMonitor:
         if self.consecutive_errors >= 5:
             self._halt(f"5 consecutive errors ({error_type})")
     
-    def on_trade_close(self, pnl_usd: float, capital_at_time: float):
+    def on_trade_close(self, pnl_usd: float, capital_at_time: float, key: Optional[str] = None):
+        """Count one closed position toward the loss limits. With `key`, the
+        same exit is counted once however many times it is reported."""
+        if key is not None:
+            seen = self.__dict__.setdefault("_applied_exit_keys", set())
+            if key in seen:
+                return
+            seen.add(key)
         today = datetime.now(timezone.utc).date()
         if today != self.daily_pnl_date:
             self.daily_pnl_usd = 0.0

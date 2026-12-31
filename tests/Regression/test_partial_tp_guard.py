@@ -47,6 +47,21 @@ pytestmark = [pytest.mark.regression]
 _TP_LEVELS = [[3.0, 0.5, "breakeven"], [5.0, 1.0]]
 
 
+def _filled(sz="0.2", px="104.0", oid=555):
+    """A real-shape market_close answer that filled `sz`."""
+    return {"status": "ok", "response": {"type": "order", "data": {"statuses": [
+        {"filled": {"totalSz": sz, "avgPx": px, "oid": oid}}]}}}
+
+
+@pytest.fixture
+def _rows(monkeypatch):
+    log = MagicMock()
+    monkeypatch.setattr("monitoring.trade_logger.log_trade", log)
+    monkeypatch.setattr("monitoring.tax_logger.log_taxable_event", MagicMock())
+    monkeypatch.setattr("monitoring.health.HealthMonitor", MagicMock())
+    return log
+
+
 @pytest.fixture
 def make_om(tmp_path, make_position):
     """Factory: a minimally-wired OrderManager with one BTC spot-long position
@@ -70,8 +85,7 @@ def make_om(tmp_path, make_position):
         # Stub side-effecting collaborators so we can observe intent without I/O.
         om._save_state = MagicMock()
         om._update_stop_loss = MagicMock()          # spy: breakeven move
-        om._on_position_close_partial = MagicMock()  # spy: partial DB write
-        om._on_position_close_full = MagicMock()
+        om.info.user_fills_by_time = MagicMock(return_value=[])
 
         overrides = dict(
             asset="BTC", entry_price=100.0, entry_size_coin=1.0,
@@ -91,7 +105,7 @@ def make_om(tmp_path, make_position):
 # _execute_partial_tp — direct return contract
 # ---------------------------------------------------------------------------
 
-def test_none_return_is_false_and_does_not_raise(monkeypatch, make_om):
+def test_none_return_is_false_and_does_not_raise(monkeypatch, make_om, _rows):
     """SDK returns None (coin gone / race) → False, no crash, no state mutation."""
     monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
     om = make_om(market_close_return=None)
@@ -104,10 +118,10 @@ def test_none_return_is_false_and_does_not_raise(monkeypatch, make_om):
     om.exchange.market_close.assert_called_once()
     assert pos.tp_hit_count == 0                 # not advanced
     assert pos.remaining_size_coin == 0.4        # nothing sold
-    om._on_position_close_partial.assert_not_called()
+    _rows.assert_not_called()
 
 
-def test_err_status_is_false(monkeypatch, make_om):
+def test_err_status_is_false(monkeypatch, make_om, _rows):
     """status='err' → False, no state mutation."""
     monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
     om = make_om(market_close_return={"status": "err", "response": "rejected"})
@@ -116,7 +130,7 @@ def test_err_status_is_false(monkeypatch, make_om):
     assert om._execute_partial_tp("BTC", 0.5, 3.0, 104.0, is_last_tp=False) is False
     assert pos.tp_hit_count == 0
     assert pos.remaining_size_coin == 0.4
-    om._on_position_close_partial.assert_not_called()
+    _rows.assert_not_called()
 
 
 def test_exception_is_caught_and_returns_false(monkeypatch, make_om):
@@ -130,16 +144,30 @@ def test_exception_is_caught_and_returns_false(monkeypatch, make_om):
     assert pos.remaining_size_coin == 0.4
 
 
-def test_ok_result_is_true_and_mutates_state(monkeypatch, make_om):
-    """status='ok' → True, tp_hit_count++ and remaining reduced by the sell."""
+def test_ok_result_is_true_and_mutates_state(monkeypatch, make_om, _rows):
+    """A filled answer → True, tp_hit_count++ and remaining reduced by what filled."""
     monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
-    om = make_om(market_close_return={"status": "ok"})
+    om = make_om(market_close_return=_filled("0.2"))
     pos = om.positions["BTC"]
 
     assert om._execute_partial_tp("BTC", 0.5, 3.0, 104.0, is_last_tp=False) is True
     assert pos.tp_hit_count == 1
     assert pos.remaining_size_coin == pytest.approx(0.2)  # sold 50% of 0.4
-    om._on_position_close_partial.assert_called_once()
+    _rows.assert_called_once()
+
+
+def test_bare_ok_without_fill_is_not_a_sale_and_is_not_resent(monkeypatch, make_om, _rows):
+    """Audit finding 3: top-level status "ok" with no fill in it proves nothing.
+    No state change, no record, and no second order until the exchange is asked."""
+    monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
+    om = make_om(market_close_return={"status": "ok"})
+    pos = om.positions["BTC"]
+
+    assert om._execute_partial_tp("BTC", 0.5, 3.0, 104.0, is_last_tp=False) is False
+    assert pos.tp_hit_count == 0 and pos.remaining_size_coin == 0.4
+    _rows.assert_not_called()
+    om.manage_open_positions(current_prices={"BTC": 104.0})
+    assert om.exchange.market_close.call_count == 1, "resent before checking the exchange"
 
 
 # ---------------------------------------------------------------------------
@@ -176,11 +204,11 @@ def test_manage_err_leaves_tp_and_sl_unchanged(monkeypatch, make_om):
     assert pos.current_sl_price == 95.0
 
 
-def test_manage_ok_advances_tp_and_sets_breakeven(monkeypatch, make_om):
-    """Happy path unchanged: status='ok' → TP1 consumed, tp_hit_count=1,
+def test_manage_ok_advances_tp_and_sets_breakeven(monkeypatch, make_om, _rows):
+    """Happy path unchanged: a filled TP1 → TP1 consumed, tp_hit_count=1,
     breakeven SL move requested, position retained (TP2 remains)."""
     monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
-    om = make_om(market_close_return={"status": "ok"})
+    om = make_om(market_close_return=_filled("0.2"))
     pos = om.positions["BTC"]
 
     om.manage_open_positions(current_prices={"BTC": 104.0})
@@ -188,5 +216,5 @@ def test_manage_ok_advances_tp_and_sets_breakeven(monkeypatch, make_om):
     assert pos.tp_levels_remaining == [[5.0, 1.0]], "TP1 consumed, TP2 remains"
     assert pos.tp_hit_count == 1
     om._update_stop_loss.assert_called_once_with(pos, pos.entry_price)  # breakeven
-    om._on_position_close_partial.assert_called_once()
+    _rows.assert_called_once()
     assert "BTC" in om.positions

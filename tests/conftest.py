@@ -46,6 +46,19 @@ def isolate_env(monkeypatch, tmp_path):
     import strategy.indicators_derivative as ind_deriv
     monkeypatch.setattr(config, "CTX_SNAPSHOT_DIR", tmp_path / "ctx_snapshots")
     monkeypatch.setattr(ind_deriv, "DATA_DIR", tmp_path)
+    # Same for the trade DB, the tax CSV and the position state file: every
+    # exit record now goes through an outbox that writes to these, so a test
+    # that does not point them elsewhere must still never touch data/.
+    from monitoring import trade_logger, tax_logger
+    from execution import order_manager
+    monkeypatch.setattr(trade_logger, "DB_PATH", tmp_path / "trades.db")
+    monkeypatch.setattr(tax_logger, "TAX_LOG_PATH", tmp_path / "tax_log.csv")
+    # A fresh cached FX rate, so tax writes never go to the network; a test
+    # that exercises the fetch itself resets fetched_at.
+    import time as _time
+    monkeypatch.setitem(tax_logger.USD_IDR_CACHE, "fetched_at", _time.time())
+    monkeypatch.setattr(order_manager.OrderManager, "STATE_FILE",
+                        tmp_path / "positions_state.json")
     yield
 
 

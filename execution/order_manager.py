@@ -11,17 +11,20 @@ Dual-strategy support (spot + derivative):
 - Per-strategy open position count untuk per-pool capacity tracking
 - Structure break check untuk deriv: re-detect swing, jika jebol → close
 """
+import os
 import time
 import json
+import uuid
 import concurrent.futures
 import pandas as pd
 import requests
-from dataclasses import dataclass, asdict, fields
+from dataclasses import dataclass, asdict, fields, field
 from typing import Optional
 from loguru import logger
 from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
 from eth_account import Account
+from hyperliquid.utils.types import Cloid
 
 from config import (
     HYPERLIQUID_PRIVATE_KEY, HYPERLIQUID_ACCOUNT, get_api_url,
@@ -36,6 +39,7 @@ from config import (
 )
 from strategy.base_strategy import TradeSignal
 from monitoring import costs as _costs
+from monitoring import fills as _fills
 
 
 # --- Decision-price / book logging (observability ONLY) -----------------------
@@ -49,6 +53,82 @@ BOOK_SNAPSHOT_TIMEOUT_SEC = 0.25
 STOP_CLOSE_REASONS = frozenset({"sl", "be_stop", "structure_break"})
 _book_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2,
                                                    thread_name_prefix="book")
+
+# --- Exit / entry journal ------------------------------------------------------
+# Fills are read from this long before an order was sent, so an exchange clock a
+# little behind ours never hides a fill. The 60-minute per-asset cooldown keeps
+# the previous position's fills out of the window.
+FILLS_LOOKBACK_MS = 60_000
+# Size gone from the exchange with no fill to explain it: wait this long for the
+# fill history to catch up before keeping it as an unresolved record.
+UNSETTLED_GRACE_MS = 120_000
+# A position without a hard stop gets a placement attempt at most this often.
+SL_RETRY_INTERVAL_SEC = 300
+# How far back an orphan's opening fill is searched for its entry time.
+ORPHAN_FILL_LOOKBACK_MS = 7 * 24 * 3600 * 1000
+STATE_SCHEMA = 2
+
+
+def _new_cloid() -> str:
+    return "0x" + uuid.uuid4().hex
+
+
+def _parse_order_response(result) -> tuple:
+    """Classify an SDK order answer.
+
+    ("filled", [(size, price, oid), ...])  something filled; sizes are what filled
+    ("rejected", detail)  nothing filled, for certain: top-level error, status
+                          "ok" with an in-band {"error": ...}, or None (the SDK
+                          sent nothing because the coin has no open position)
+    ("unknown", detail)   cannot tell from the answer; ask the exchange
+    """
+    if result is None:
+        return "rejected", "no order sent (no open position on the exchange)"
+    if not isinstance(result, dict):
+        return "unknown", repr(result)
+    if result.get("status") != "ok":
+        return "rejected", str(result)
+    try:
+        statuses = result["response"]["data"]["statuses"]
+    except (KeyError, TypeError):
+        return "unknown", str(result)
+    filled, errors = [], []
+    for s in statuses or []:
+        if not isinstance(s, dict):
+            continue
+        f = s.get("filled")
+        if f:
+            try:
+                sz, px = float(f["totalSz"]), float(f["avgPx"])
+            except (KeyError, TypeError, ValueError):
+                return "unknown", str(result)
+            if sz > 0:
+                filled.append((sz, px, f.get("oid")))
+        elif "error" in s:
+            errors.append(str(s["error"]))
+    if filled:
+        return "filled", filled
+    if errors:
+        return "rejected", "; ".join(errors)
+    return "unknown", str(result)
+
+
+def _atomic_write(path, text: str):
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _sl_price(sl_mode, suggested_sl_price, strategy_type, is_long, actual_price) -> float:
+    if sl_mode in ("swing_low", "swing_high") and suggested_sl_price:
+        return suggested_sl_price
+    cutloss = SPOT["cutloss_pct"] if strategy_type == "spot" else CUTLOSS_PCT
+    if is_long:
+        return actual_price * (1 + cutloss / 100)
+    return actual_price * (1 - cutloss / 100)
 
 
 def _fetch_l2_top(base_url: str, coin: str, timeout: float) -> dict:
@@ -87,7 +167,7 @@ class Position:
     initial_sl_price: float = 0.0
     current_sl_price: float = 0.0
     sl_oid: Optional[int] = None
-    remaining_size_coin: float = 0.0
+    remaining_size_coin: Optional[float] = None   # None → entry_size_coin
     last_signal_time: Optional[str] = None
     # Dual-strategy fields (default ke spot long supaya backward-compat dengan state lama)
     strategy_type: str = "spot"
@@ -102,10 +182,27 @@ class Position:
     max_adverse_pct: float = 0.0                  # MAE: worst direction-% seen while open
     fees_partial_usd: float = 0.0                 # accumulated partial-close fee estimates
     entry_cost: Optional[dict] = None             # v4 entry decision/book/fill columns (logging only)
+    # Exit journal (see OrderManager._settle). Exits are keyed position_id:x<seq>.
+    position_id: str = ""
+    exit_seq: int = 0
+    pending_exit: Optional[dict] = None           # write-ahead intent of an order in flight
+    fills_since_ms: int = 0                       # this position's fills start here
+    entry_oid: Optional[int] = None
+    origin: str = "bot"                           # "bot" | "intent" (recovered) | "orphan"
+    seen_tids: list = field(default_factory=list)     # fills already in a record
+    seen_oids: list = field(default_factory=list)     # orders already in a record
+    unsettled_since_ms: Optional[int] = None
+    last_record_key: Optional[str] = None
+    last_record_pnl: Optional[float] = None
+    be_stop_pending: bool = False
 
     def __post_init__(self):
-        if self.remaining_size_coin == 0.0 and self.entry_size_coin > 0:
+        if self.remaining_size_coin is None:
             self.remaining_size_coin = self.entry_size_coin
+        if not self.position_id:
+            self.position_id = f"{self.asset}-{int(self.entry_time_ms)}"
+        if not self.fills_since_ms:
+            self.fills_since_ms = int(self.entry_time_ms) - FILLS_LOOKBACK_MS
 
     @classmethod
     def from_dict(cls, data: dict) -> "Position":
@@ -125,47 +222,110 @@ class OrderManager:
     # state + alerting — never write a phantom "closed" row.
     CLOSE_MAX_ATTEMPTS = 3
     CLOSE_RETRY_SLEEP_SEC = 1.5
-
-    def __init__(self):
-        self.info = Info(get_api_url(), skip_ws=True)
-        wallet = Account.from_key(HYPERLIQUID_PRIVATE_KEY)
-        self.exchange = Exchange(
-            wallet,
-            base_url=get_api_url(),
-            account_address=HYPERLIQUID_ACCOUNT,
-        )
+    def __init__(self, info=None, exchange=None):
+        self.info = info or Info(get_api_url(), skip_ws=True)
+        if exchange is None:
+            wallet = Account.from_key(HYPERLIQUID_PRIVATE_KEY)
+            exchange = Exchange(
+                wallet,
+                base_url=get_api_url(),
+                account_address=HYPERLIQUID_ACCOUNT,
+            )
+        self.exchange = exchange
         self.positions: dict[str, Position] = self._load_state()
         self._szDecimals_cache: dict[str, int] = {}
         self._cooldown_until: dict[str, float] = {}
 
         self._reconcile_with_exchange()
+        self._flush_outbox()
+
+    # ------------------------------------------------------------ durable state
+
+    @property
+    def journal(self) -> dict:
+        """Bookkeeping saved in the same file and the same write as the positions:
+          outbox           exit records not yet taken by every sink (DB, tax, health)
+          pending_entries  entry intents, saved BEFORE market_open is sent
+        """
+        j = self.__dict__.get("_journal")
+        if j is None:
+            j = self.__dict__["_journal"] = {"outbox": [], "pending_entries": {}}
+        return j
+
+    def _backup_file(self):
+        return self.STATE_FILE.with_name(self.STATE_FILE.name + ".bak")
+
+    @staticmethod
+    def _alert(msg: str, kind: str):
+        try:
+            from notifications.telegram import notify_critical_error
+            notify_critical_error(msg, kind)
+        except Exception as e:
+            logger.warning(f"Alert '{kind}' could not be sent: {e}")
+
+    def _alert_throttled(self, key: str, msg: str, kind: str, every_sec: float = 3600):
+        last = self.__dict__.setdefault("_alerted_at", {})
+        now = time.time()
+        if now - last.get(key, 0) >= every_sec:
+            last[key] = now
+            self._alert(msg, kind)
 
     def _load_state(self) -> dict[str, Position]:
-        if not self.STATE_FILE.exists():
-            return {}
-        try:
-            with open(self.STATE_FILE) as f:
-                data = json.load(f)
-            valid_fields = {f.name for f in fields(Position)}
-            positions = {}
-            for asset, pos_dict in data.items():
-                filtered = {k: v for k, v in pos_dict.items() if k in valid_fields}
+        """Positions and journal from disk. A file that cannot be parsed is moved
+        aside (never overwritten) and the backup copy, written with every save,
+        is used instead."""
+        for path in (self.STATE_FILE, self._backup_file()):
+            if not path.exists():
+                continue
+            try:
+                positions, journal = self._parse_state(
+                    json.loads(path.read_text(encoding="utf-8")))
+            except Exception as e:
+                kept = path.with_name(f"{path.name}.corrupt-{int(time.time() * 1000)}")
                 try:
-                    positions[asset] = Position(**filtered)
-                except TypeError as e:
-                    logger.error(f"Cannot reconstruct {asset} position: {e}. Dropping.")
-                    continue
+                    os.replace(path, kept)
+                except OSError:
+                    kept = path
+                logger.error(f"State file {path.name} unreadable ({e}); preserved as {kept.name}")
+                self._alert(f"State file {path.name} unreadable ({e}); preserved as "
+                            f"{kept.name}. Trying the backup copy.", "state_corrupt")
+                continue
+            if path != self.STATE_FILE:
+                logger.warning(f"Positions restored from backup {path.name}")
+                self._alert(f"Positions restored from backup {path.name}", "state_restored")
+            self.__dict__["_journal"] = journal
             return positions
-        except Exception as e:
-            logger.error(f"Failed to load state: {e}, starting fresh")
-            return {}
+        return {}
+
+    def _parse_state(self, data) -> tuple:
+        if not isinstance(data, dict):
+            raise ValueError("state is not a JSON object")
+        if data.get("__schema__") == STATE_SCHEMA:
+            raw = data.get("positions") or {}
+            journal = {"outbox": list(data.get("outbox") or []),
+                       "pending_entries": dict(data.get("pending_entries") or {})}
+        else:  # legacy file: a plain {asset: position} map
+            raw, journal = data, {"outbox": [], "pending_entries": {}}
+        positions = {}
+        for asset, pos_dict in raw.items():
+            try:
+                positions[asset] = Position.from_dict(pos_dict)
+            except TypeError as e:
+                logger.error(f"Cannot reconstruct {asset} position: {e}. Dropping.")
+                self._alert(f"State: cannot reconstruct {asset} ({e}); dropped, the next "
+                            f"sync adopts it from the exchange", "state_corrupt")
+        return positions, journal
 
     def _save_state(self):
-        data = {asset: pos.to_dict() for asset, pos in self.positions.items()}
-        tmp_path = self.STATE_FILE.with_suffix(".tmp")
-        with open(tmp_path, "w") as f:
-            json.dump(data, f, indent=2)
-        tmp_path.replace(self.STATE_FILE)
+        """Atomic, fsynced write of positions + journal, then the same bytes to
+        the backup copy. A crash leaves at least one complete copy."""
+        data = {"__schema__": STATE_SCHEMA,
+                "positions": {asset: pos.to_dict() for asset, pos in self.positions.items()},
+                "outbox": self.journal["outbox"],
+                "pending_entries": self.journal["pending_entries"]}
+        text = json.dumps(data, indent=2, default=str)
+        _atomic_write(self.STATE_FILE, text)
+        _atomic_write(self._backup_file(), text)
 
     def _live_sl_orders(self) -> Optional[dict[str, int]]:
         """Map asset → oid of a LIVE resting reduce-only trigger (stop-loss) order
@@ -207,191 +367,138 @@ class OrderManager:
             logger.warning(f"Could not parse open orders during reconcile: {e}")
             return None
         return live
-
     def _reconcile_with_exchange(self, periodic: bool = False):
         """Two-way reconciliation between local state and the exchange.
 
         Runs at startup (periodic=False) and as a periodic safety net (Bug D,
-        periodic=True). Both paths share this logic:
-          * orphan adoption — a position on the exchange but absent from state is
-            imported as spot long with a pct SL,
-          * ghost cleanup — a position in state but NOT on the exchange is removed
-            (NO DB close row: the real exit is unknown; an alert is fired instead),
-          * SL check-before-replace — for each managed position, ADOPT the oid of a
-            live reduce-only trigger (SL) if one already rests on the exchange, and
-            place a fresh SL ONLY when none is live. sl_oid is never blanked first,
-            so a position keeps its existing hard SL untouched (no blank-then-
-            replace gap).
+        periodic=True). The per-cycle sync_with_exchange does the same position
+        work every minute; this adds the full stop-loss check:
+          * a larger size on the exchange is taken over,
+          * entry intents left by a crash or a lost response are resolved,
+          * exits the bot did not record (smaller or gone on the exchange) are
+            written from the exchange fills; with no matching fill the exit is
+            kept as an unresolved record and alerted, never given a made-up price,
+          * orphan adoption: a position on the exchange but absent from state,
+          * SL check-before-replace: adopt a live reduce-only trigger's oid, place
+            a fresh SL ONLY when none is live (no blank-then-replace gap).
         """
         if DRY_RUN:
             return
         tag = "PERIODIC RECONCILE" if periodic else "STARTUP RECONCILE"
         try:
             user_state = self.info.user_state(HYPERLIQUID_ACCOUNT)
-            exchange_positions = {
-                p["position"]["coin"]: float(p["position"]["szi"])
-                for p in user_state.get("assetPositions", [])
-                if float(p["position"]["szi"]) != 0
-            }
+            exch = self._exchange_positions(user_state)
 
-            # --- positions on both sides: sync size only (SL handled below) ---
             for asset, local_pos in list(self.positions.items()):
-                if asset not in exchange_positions:
-                    continue  # ghost — handled next
-                exchange_size = abs(exchange_positions[asset])
-                if abs(exchange_size - local_pos.remaining_size_coin) > 0.01 * local_pos.entry_size_coin:
+                p = exch.get(asset)
+                if p is None:
+                    continue
+                exchange_size = abs(float(p["szi"]))
+                if exchange_size - local_pos.remaining_size_coin > 0.01 * local_pos.entry_size_coin:
                     logger.warning(
                         f"{tag}: SIZE MISMATCH {asset}: local={local_pos.remaining_size_coin:.4f}, "
                         f"exchange={exchange_size:.4f}. Updating local."
                     )
                     local_pos.remaining_size_coin = exchange_size
-                # NOTE (Bug D): do NOT blank sl_oid here — the SL sync step below
-                # adopts the live SL or places one only if missing.
 
-            # --- ghost cleanup: in state but NOT on the exchange ---
-            # The position is already gone on the exchange; we do NOT know the real
-            # exit price/time, so we must NOT fabricate a DB close row (that is
-            # exactly the phantom-close Bug C warned against). Remove + alert only.
-            ghost_assets = [a for a in self.positions if a not in exchange_positions]
-            for asset in ghost_assets:
-                logger.warning(
-                    f"{tag}: GHOST {asset} in state but not on exchange — removing "
-                    f"from state (real exit unknown, NO DB row written)."
-                )
-                self.positions.pop(asset, None)
-            if ghost_assets:
-                self._save_state()
-                try:
-                    from notifications.telegram import notify_critical_error
-                    notify_critical_error(
-                        f"{tag}: state had {len(ghost_assets)} ghost position(s) not on "
-                        f"exchange, cleaned without a DB close row (real exit unknown): "
-                        f"{ghost_assets}",
-                        "reconcile_ghost",
-                    )
-                except Exception:
-                    pass
+            for asset, intent in list(self.journal["pending_entries"].items()):
+                self._isolated(asset, self._resolve_pending_entry, intent, exch.get(asset))
+            # No grace here: what left the exchange before a (re)start or since
+            # the last reconcile has had time to reach the fill history.
+            for asset, pos in list(self.positions.items()):
+                self._isolated(asset, self._sync_position, pos, exch.get(asset), 0)
 
-            # --- orphan adoption: on the exchange but NOT in state ---
-            imported_assets = []
-            for asset, szi in exchange_positions.items():
-                if asset in self.positions:
-                    continue
-                pos_data = next(
-                    (p["position"] for p in user_state.get("assetPositions", [])
-                     if p["position"]["coin"] == asset
-                     and float(p["position"]["szi"]) != 0),
-                    None,
-                )
-                if pos_data is None:
-                    continue
-                try:
-                    entry_price = float(pos_data["entryPx"])
-                except (KeyError, ValueError, TypeError):
-                    logger.warning(f"{tag}: skipping orphan {asset}: missing entryPx")
-                    continue
-                size_coin = abs(float(pos_data["szi"]))
-                is_long = float(pos_data["szi"]) > 0
-                sl_price = entry_price * (1 + SPOT["cutloss_pct"] / 100) if is_long \
-                    else entry_price * (1 - SPOT["cutloss_pct"] / 100)
-                self.positions[asset] = Position(
-                    asset=asset,
-                    entry_price=entry_price,
-                    entry_size_coin=size_coin,
-                    remaining_size_coin=size_coin,
-                    entry_size_usd=size_coin * entry_price,
-                    entry_time_ms=int(time.time() * 1000),
-                    tp_levels_remaining=_normalize_tp_levels(SPOT["take_profits"]),
-                    initial_sl_price=sl_price,
-                    current_sl_price=sl_price,
-                    strategy_type="spot",
-                    leverage=1,
-                    is_long=is_long,
-                    sl_mode="pct",
-                )
-                imported_assets.append(asset)
-                logger.warning(
-                    f"{tag}: adopted orphan {asset}: {size_coin} @ "
-                    f"${entry_price:.4f}, SL target=${sl_price:.4f}"
-                )
-
+            imported_assets = [a for a, p in exch.items()
+                               if a not in self.positions
+                               and a not in self.journal["pending_entries"]
+                               and self._adopt_orphan(a, p, tag)]
             if imported_assets:
-                try:
-                    from notifications.telegram import notify_critical_error
-                    notify_critical_error(
-                        f"{tag}: adopted {len(imported_assets)} exchange orphan "
-                        f"position(s) into state: {imported_assets}",
-                        "reconcile_orphan",
-                    )
-                except Exception:
-                    pass
+                self._alert(f"{tag}: adopted {len(imported_assets)} exchange orphan "
+                            f"position(s) into state: {imported_assets}", "reconcile_orphan")
 
-            # --- SL check-before-replace (Bug D core) ---
-            # Adopt a live reduce-only SL's oid if one already rests; place a fresh
-            # SL ONLY when none is live. Never blank-then-replace → no gap with no
-            # hard SL. On an open-orders query failure (None) skip the sync this
-            # cycle: keep the existing sl_oid + the soft SL and retry next reconcile,
-            # rather than risk placing a duplicate SL on top of a live one.
-            live_sl = self._live_sl_orders()
-            if live_sl is None:
-                logger.warning(
-                    f"{tag}: open-orders query unavailable — skipping SL sync this "
-                    f"cycle (existing hard SL + soft SL retained, retry next cycle)."
-                )
-            else:
-                for asset, pos in self.positions.items():
-                    if pos.remaining_size_coin <= 0 or pos.current_sl_price <= 0:
-                        continue
-                    if asset in live_sl:
-                        # A hard SL already rests — adopt its oid, do NOT cancel or
-                        # re-place. The position is never left without an SL.
-                        if pos.sl_oid != live_sl[asset]:
-                            logger.info(
-                                f"{tag}: {asset} already has a live SL "
-                                f"(oid={live_sl[asset]}) — adopting, no re-place."
-                            )
-                        pos.sl_oid = live_sl[asset]
-                    else:
-                        logger.info(
-                            f"{tag}: no live SL for {asset} — placing one "
-                            f"@ ${pos.current_sl_price:.4f}."
-                        )
-                        pos.sl_oid = self._place_stop_loss(
-                            asset, pos.remaining_size_coin, pos.current_sl_price, pos.is_long
-                        )
+            self._sync_stop_losses(list(self.positions), tag)
             self._save_state()
+            self._flush_outbox()
 
         except Exception as e:
             logger.exception(
                 f"{tag} failed: {e} — proceeding with local state (RISKY)"
             )
-            try:
-                from notifications.telegram import notify_critical_error
-                notify_critical_error(
-                    f"{tag} failed: {e} — proceeding with local state (RISKY)",
-                    "reconcile_failed",
+            self._alert(f"{tag} failed: {e} — proceeding with local state (RISKY)",
+                        "reconcile_failed")
+
+    def _sync_stop_losses(self, assets: list, tag: str = "SL SYNC"):
+        """SL check-before-replace (Bug D core) for `assets`.
+
+        Adopt a live reduce-only SL's oid if one already rests; place a fresh SL
+        ONLY when none is live. Never blank-then-replace, so there is no gap with
+        no hard SL. On an open-orders query failure (None) skip the sync: keep the
+        existing sl_oid + the soft SL and retry later, rather than risk placing a
+        duplicate SL on top of a live one."""
+        live_sl = self._live_sl_orders()
+        if live_sl is None:
+            logger.warning(
+                f"{tag}: open-orders query unavailable — skipping SL sync this "
+                f"cycle (existing hard SL + soft SL retained, retry next cycle)."
+            )
+            return
+        for asset in assets:
+            pos = self.positions.get(asset)
+            if pos is None or pos.remaining_size_coin <= 0 or pos.current_sl_price <= 0:
+                continue
+            if asset in live_sl:
+                if pos.sl_oid != live_sl[asset]:
+                    logger.info(
+                        f"{tag}: {asset} already has a live SL "
+                        f"(oid={live_sl[asset]}) — adopting, no re-place."
+                    )
+                pos.sl_oid = live_sl[asset]
+            else:
+                logger.info(
+                    f"{tag}: no live SL for {asset} — placing one "
+                    f"@ ${pos.current_sl_price:.4f}."
                 )
-            except Exception:
-                pass
+                pos.sl_oid = self._place_stop_loss(
+                    asset, pos.remaining_size_coin, pos.current_sl_price, pos.is_long
+                )
+        self._save_state()
+
+    @staticmethod
+    def _exchange_positions(user_state) -> dict:
+        """coin → raw position dict for every non-zero position. Raises on a
+        malformed answer, so callers treat it as unreadable."""
+        out = {}
+        for p in user_state["assetPositions"]:
+            pos = p["position"]
+            if float(pos["szi"]) != 0:
+                out[pos["coin"]] = pos
+        return out
+
+    def _isolated(self, asset: str, fn, *args):
+        """Run one asset's step; an error is logged and alerted and never stops
+        the other assets."""
+        try:
+            return fn(*args)
+        except Exception as e:
+            logger.exception(f"{fn.__name__} failed for {asset}: {e} — other assets continue")
+            self._alert_throttled(f"{fn.__name__}:{asset}",
+                                  f"{fn.__name__} failed for {asset}: {e}", "position_error")
+            return None
 
     # ------------------------------------------------------------------ helpers
-
     def open_position_count(self) -> int:
         return len(self.positions)
-
     def open_position_count_by_strategy(self) -> dict[str, int]:
         counts = {"spot": 0, "derivative": 0}
         for pos in self.positions.values():
             counts[pos.strategy_type] = counts.get(pos.strategy_type, 0) + 1
         return counts
-
     def setup_leverage_for_asset(self, asset: str, leverage: int):
         try:
             self.exchange.update_leverage(leverage, asset, is_cross=not USE_ISOLATED_MARGIN)
             logger.info(f"Leverage set: {asset} @ {leverage}x isolated")
         except Exception as e:
             logger.warning(f"Failed to set leverage for {asset}: {e}")
-
     def _sz_decimals(self, asset: str) -> int:
         """szDecimals for an asset, cached (one meta() round-trip per asset).
 
@@ -407,10 +514,8 @@ class OrderManager:
             else:
                 self._szDecimals_cache[asset] = 4
         return self._szDecimals_cache[asset]
-
     def _round_size(self, asset: str, size: float) -> float:
         return round(size, self._sz_decimals(asset))
-
     def _round_price(self, asset: str, price: float) -> float:
         """Round a price to Hyperliquid's wire-precision rule before sending an order.
 
@@ -440,7 +545,6 @@ class OrderManager:
                 f"falling back to 5 sig figs / 6 decimals"
             )
             return round(float(f"{price:.5g}"), 6)
-
     def _round_price_aggressive(self, asset: str, price: float) -> float:
         """A rounder price for a precision-rejection retry: 4 significant figures and
         one fewer decimal place than the standard rule, to clear a tick edge case
@@ -452,49 +556,35 @@ class OrderManager:
         except Exception:
             decimals = 5
         return round(float(f"{price:.4g}"), decimals)
-
     def _close_side(self, pos: Position) -> str:
-        if pos.strategy_type == "derivative":
-            return "short_close" if not pos.is_long else "long_close"
-        return "long_close"
+        return "short_close" if not pos.is_long else "long_close"
 
     def _partial_close_side(self, pos: Position) -> str:
-        if pos.strategy_type == "derivative":
-            return "short_partial_close" if not pos.is_long else "long_partial_close"
-        return "long_partial_close"
+        return "short_partial_close" if not pos.is_long else "long_partial_close"
 
     def _compute_pnl_usd(self, pos: Position, exit_price: float, size_coin: float) -> float:
         if pos.is_long:
             return (exit_price - pos.entry_price) * size_coin
         return (pos.entry_price - exit_price) * size_coin
-
     def _compute_pnl_pct(self, pos: Position, exit_price: float) -> float:
         if pos.entry_price <= 0:
             return 0.0
         raw = (exit_price / pos.entry_price - 1) * 100
         return raw if pos.is_long else -raw
-
     def _direction_pct_change(self, pos: Position, current_price: float) -> float:
         """% gain dari arah posisi: long positif jika harga naik, short positif jika harga turun."""
         if pos.entry_price <= 0:
             return 0.0
         raw = (current_price - pos.entry_price) / pos.entry_price * 100
         return raw if pos.is_long else -raw
-
     def _sl_triggered(self, pos: Position, current_price: float) -> bool:
         if pos.is_long:
             return current_price <= pos.current_sl_price
         return current_price >= pos.current_sl_price
-
     def _resolve_sl_price(self, signal: TradeSignal, actual_price: float) -> float:
         """Hitung SL price berdasarkan sl_mode signal."""
-        if signal.sl_mode in ("swing_low", "swing_high") and signal.suggested_sl_price:
-            return signal.suggested_sl_price
-        # pct mode
-        cutloss = SPOT["cutloss_pct"] if signal.strategy_type == "spot" else CUTLOSS_PCT
-        if signal.is_long:
-            return actual_price * (1 + cutloss / 100)
-        return actual_price * (1 - cutloss / 100)
+        return _sl_price(signal.sl_mode, signal.suggested_sl_price, signal.strategy_type,
+                         signal.is_long, actual_price)
 
     def _resolve_tp_levels(self, signal: TradeSignal) -> list[tuple]:
         if signal.strategy_type == "spot":
@@ -502,14 +592,12 @@ class OrderManager:
         if signal.strategy_type == "derivative":
             return _normalize_tp_levels(DERIVATIVE["take_profits"])
         return _normalize_tp_levels(TAKE_PROFITS)
-
     def _max_hold_hours(self, pos: Position) -> float:
         if pos.strategy_type == "spot":
             return SPOT["max_hold_hours"]
         if pos.strategy_type == "derivative":
             return DERIVATIVE["max_hold_hours"]
         return MAX_HOLD_HOURS
-
     def _fetch_candles_for_psar(self, asset):
         try:
             now = int(time.time() * 1000)
@@ -524,7 +612,6 @@ class OrderManager:
         except Exception as e:
             logger.warning(f"PSAR candle fetch failed {asset}: {e}")
             return None
-
     def _psar_favors_hold(self, pos) -> bool:
         """True if PSAR still favors the trade direction (long: SAR<price, short: SAR>price).
         Conservative: if candles unavailable, return False (i.e. allow close)."""
@@ -542,7 +629,6 @@ class OrderManager:
         return sar_val < price if pos.is_long else sar_val > price
 
     # ------------------------------------------------------------------ entry
-
     def _snapshot_book(self, asset: str, timing: str) -> Optional[dict]:
         """Top of book for cost logging. Never raises; returns None on any
         failure (warning logged) and never waits longer than
@@ -568,7 +654,6 @@ class OrderManager:
                            f"{fetch_ms:.0f}ms ({type(e).__name__}: {e}) — "
                            f"book cost columns left empty")
             return None
-
     @staticmethod
     def _safe_cost(builder, *args) -> dict:
         """Build a cost dict; any error → {} (logging must never block trading)."""
@@ -577,9 +662,13 @@ class OrderManager:
         except Exception as e:
             logger.warning(f"Cost logging build failed: {e}")
             return {}
-
     def execute_entry(self, signal: TradeSignal, size_usd: float) -> bool:
-        """Execute market open + place stop loss order."""
+        """Execute market open + place stop loss order.
+
+        Live path order (defect E): the entry intent (strategy, leverage, TP/SL
+        parameters, client order id) is saved BEFORE the order is sent. A crash,
+        timeout or lost response is then resolved from the exchange with the
+        real metadata, never by guessing."""
         # Cost logging only: decision wall clock from the strategy; fall back to
         # now (start of execute_entry) for signals built without it.
         decided_ms = getattr(signal, "decided_at_ms", None) or int(time.time() * 1000)
@@ -590,12 +679,12 @@ class OrderManager:
         if size_usd > MAX_POSITION_SIZE_USD:
             logger.error(f"REJECTED {signal.asset}: size > MAX")
             return False
-        if signal.asset in self.positions:
+        if signal.asset in self.positions or signal.asset in self.journal["pending_entries"]:
             return False
         if len(self.positions) >= MAX_OPEN_POSITIONS:
             return False
 
-        cooldown_ts = self._cooldown_until.get(signal.asset, 0)
+        cooldown_ts = self.__dict__.setdefault("_cooldown_until", {}).get(signal.asset, 0)
         if time.time() < cooldown_ts:
             remaining_min = (cooldown_ts - time.time()) / 60
             logger.debug(f"{signal.asset} in cooldown ({remaining_min:.1f}m remaining), skip")
@@ -639,24 +728,59 @@ class OrderManager:
             self._save_state()
             return True
 
+        cloid = _new_cloid()
+        intent = {
+            "asset": signal.asset, "is_long": signal.is_long, "size_coin": size_coin,
+            "leverage": leverage, "strategy_type": signal.strategy_type,
+            "sl_mode": signal.sl_mode, "suggested_sl_price": signal.suggested_sl_price,
+            "tp_levels": self._resolve_tp_levels(signal), "risk_usd": size_usd,
+            "indicators_snapshot": signal.indicators_snapshot,
+            "signal_price": signal.price, "decided_ms": decided_ms,
+            "candle_close_ms": candle_close_ms, "cloid": cloid,
+            "sent_ms": int(time.time() * 1000),
+        }
+        self.journal["pending_entries"][signal.asset] = intent
+        try:
+            self._save_state()
+        except Exception as e:
+            self.journal["pending_entries"].pop(signal.asset, None)
+            logger.exception(f"Entry {signal.asset} aborted: intent not saved ({e})")
+            return False
+
         try:
             book = self._snapshot_book(signal.asset, _costs.BOOK_BEFORE_SEND)
             send_ms = int(time.time() * 1000)
-            result = self.exchange.market_open(
-                signal.asset, signal.is_long, size_coin, None, SLIPPAGE_TOLERANCE
-            )
-            if result["status"] != "ok":
+            try:
+                result = self.exchange.market_open(
+                    signal.asset, signal.is_long, size_coin, None, SLIPPAGE_TOLERANCE,
+                    cloid=Cloid.from_str(cloid),
+                )
+            except Exception as e:
+                logger.exception(f"Entry {signal.asset}: outcome unknown ({e}) — "
+                                 f"checking the exchange before anything else")
+                return self._resolve_entry_now(signal.asset)
+
+            outcome, detail = _parse_order_response(result)
+            if outcome == "rejected":
                 logger.error(f"Entry failed: {result}")
+                self._drop_entry_intent(signal.asset)
                 return False
-
-            statuses = result["response"]["data"]["statuses"]
-            filled_data = next((s["filled"] for s in statuses if "filled" in s), None)
-            if filled_data is None:
+            if outcome == "unknown":
                 logger.error(f"No fill in response: {result}")
-                return False
+                return self._resolve_entry_now(signal.asset)
 
-            actual_price = float(filled_data["avgPx"])
-            actual_size = float(filled_data["totalSz"])
+            actual_size = sum(sz for sz, _, _ in detail)
+            actual_price = _costs.vwap([(sz, px) for sz, px, _ in detail])
+            position = self._position_from_intent(
+                intent, actual_price, actual_size, int(time.time() * 1000),
+                entry_oid=detail[0][2], origin="bot",
+                entry_cost=self._safe_cost(
+                    _costs.entry_cost, signal.is_long, signal.price,
+                    decided_ms, send_ms, book, actual_price, candle_close_ms))
+            # Ours from here on: in state before anything else can fail.
+            self.positions[signal.asset] = position
+            self.journal["pending_entries"].pop(signal.asset, None)
+            self._save_state()
 
             # Slippage guard per-strategy (spot 0.3%)
             slippage_threshold_pct = SPOT["max_entry_slippage_pct"] \
@@ -668,61 +792,159 @@ class OrderManager:
                     f"vs signal ${signal.price:.6f} → {slippage_pct:.2f}% > {slippage_threshold_pct}% threshold. "
                     f"Closing immediately to avoid bad entry."
                 )
-                # Same verify-fill guard as the full-close path (Bug C): don't
-                # assume the rollback worked. If it can't be confirmed flat, the
-                # bad entry may still be open on the exchange → warn + alert.
-                if not self._attempt_close_until_flat(signal.asset):
+                # Same verify-fill close as every full close (Bug C), and the
+                # round trip is recorded like any other exit. If it cannot be
+                # confirmed flat the position stays managed with a hard SL.
+                if not self._close_full_position(signal.asset, "slippage_rollback", actual_price):
                     logger.error(
                         f"Slippage-rollback close NOT confirmed for {signal.asset} — "
-                        f"bad entry may still be open on exchange"
+                        f"kept in state and protected"
                     )
-                    self._alert_close_failed(signal.asset, "slippage_rollback", retained=False)
+                    self._sync_stop_losses([signal.asset], "SLIPPAGE ROLLBACK")
                 return False
 
-            sl_price = self._resolve_sl_price(signal, actual_price)
-            tp_levels = self._resolve_tp_levels(signal)
-            position = Position(
-                asset=signal.asset,
-                entry_price=actual_price,
-                entry_size_coin=actual_size,
-                remaining_size_coin=actual_size,
-                entry_size_usd=actual_size * actual_price,
-                entry_time_ms=int(time.time() * 1000),
-                tp_levels_remaining=tp_levels,
-                initial_sl_price=sl_price,
-                current_sl_price=sl_price,
-                strategy_type=signal.strategy_type,
-                leverage=leverage,
-                is_long=signal.is_long,
-                entry_swing_price=signal.suggested_sl_price if signal.sl_mode in ("swing_low", "swing_high") else None,
-                sl_mode=signal.sl_mode,
-                risk_usd=size_usd,
-                indicators_snapshot=signal.indicators_snapshot,
-                entry_cost=self._safe_cost(
-                    _costs.entry_cost, signal.is_long, signal.price,
-                    decided_ms, send_ms, book, actual_price, candle_close_ms),
-            )
-
-            sl_oid = self._place_stop_loss(signal.asset, actual_size, sl_price, signal.is_long)
+            sl_oid = self._place_stop_loss(signal.asset, actual_size, position.current_sl_price,
+                                           signal.is_long)
             position.sl_oid = sl_oid  # real oid on success, None on failure
             # On failure _place_stop_loss has already logged the exact exchange
             # rejection reason and fired the Telegram alert (centralized). The entry
-            # is NOT rolled back — the soft SL in manage_open_positions() still
-            # protects this position.
-
-            self.positions[signal.asset] = position
+            # is NOT rolled back — the soft SL protects it and sync_with_exchange
+            # retries the hard SL.
             self._save_state()
 
             side_label = "LONG" if signal.is_long else "SHORT"
             logger.info(
                 f"✅ ENTERED {side_label} {signal.asset} ({signal.strategy_type} {leverage}x): "
-                f"{actual_size} @ ${actual_price:.4f} SL=${sl_price:.4f}"
+                f"{actual_size} @ ${actual_price:.4f} SL=${position.current_sl_price:.4f}"
             )
             return True
 
         except Exception as e:
             logger.exception(f"Entry exception for {signal.asset}: {e}")
+            return signal.asset in self.positions
+
+    def _position_from_intent(self, intent: dict, entry_price: float, size: float,
+                              entry_time_ms: int, entry_oid=None, origin: str = "intent",
+                              entry_cost: Optional[dict] = None) -> Position:
+        sl = _sl_price(intent["sl_mode"], intent.get("suggested_sl_price"),
+                       intent["strategy_type"], intent["is_long"], entry_price)
+        swing = intent.get("suggested_sl_price") \
+            if intent["sl_mode"] in ("swing_low", "swing_high") else None
+        return Position(
+            asset=intent["asset"], entry_price=entry_price, entry_size_coin=size,
+            remaining_size_coin=size, entry_size_usd=size * entry_price,
+            entry_time_ms=int(entry_time_ms),
+            tp_levels_remaining=_normalize_tp_levels(intent["tp_levels"]),
+            initial_sl_price=sl, current_sl_price=sl,
+            strategy_type=intent["strategy_type"], leverage=intent["leverage"],
+            is_long=intent["is_long"], entry_swing_price=swing,
+            sl_mode=intent["sl_mode"], risk_usd=intent.get("risk_usd"),
+            indicators_snapshot=intent.get("indicators_snapshot"),
+            entry_cost=entry_cost,
+            fills_since_ms=int(intent["sent_ms"]) - FILLS_LOOKBACK_MS,
+            entry_oid=entry_oid, origin=origin,
+        )
+
+    def _drop_entry_intent(self, asset: str):
+        self.journal["pending_entries"].pop(asset, None)
+        self._save_state()
+
+    def _resolve_entry_now(self, asset: str) -> bool:
+        """Right after an entry whose outcome is unknown. True iff the position
+        is open and managed. If the exchange cannot be read now, the intent
+        stays and sync_with_exchange resolves it next cycle."""
+        intent = self.journal["pending_entries"].get(asset)
+        if intent is None:
+            return asset in self.positions
+        try:
+            exch = self._exchange_positions(self.info.user_state(HYPERLIQUID_ACCOUNT))
+        except Exception as e:
+            logger.warning(f"Entry {asset}: exchange unreadable ({e}); intent kept")
             return False
+        self._resolve_pending_entry(intent, exch.get(asset))
+        return asset in self.positions
+
+    def _resolve_pending_entry(self, intent: dict, exch_pos: Optional[dict]):
+        """Decide what became of an entry intent, from the exchange only."""
+        asset = intent["asset"]
+        open_dir = "Open Long" if intent["is_long"] else "Open Short"
+        close_dir = "Close Long" if intent["is_long"] else "Close Short"
+        since = int(intent["sent_ms"]) - FILLS_LOOKBACK_MS
+        if exch_pos is not None and (float(exch_pos["szi"]) > 0) == intent["is_long"]:
+            fills = self._query_fills(since) or []
+            opens = [f for f in fills if f.get("coin") == asset and f.get("dir") == open_dir
+                     and f.get("cloid") in (None, intent["cloid"])]
+            entry_ms = min((int(f["time"]) for f in opens), default=int(intent["sent_ms"]))
+            pos = self._position_from_intent(
+                intent, float(exch_pos["entryPx"]), abs(float(exch_pos["szi"])), entry_ms,
+                entry_oid=opens[0].get("oid") if opens else None)
+            self.positions[asset] = pos
+            self.journal["pending_entries"].pop(asset, None)
+            self._save_state()
+            self._sync_stop_losses([asset], "ENTRY RECOVERY")
+            logger.warning(f"Entry {asset} recovered from its saved intent: "
+                           f"{pos.entry_size_coin} @ {pos.entry_price}")
+            self._alert(f"Entry {asset} recovered from its saved intent "
+                        f"({pos.entry_size_coin} @ {pos.entry_price}), stop placed",
+                        "entry_recovered")
+            return
+        if exch_pos is not None:
+            logger.error(f"Entry intent {asset}: exchange holds the opposite direction; kept")
+            return
+        status = self._order_status(intent.get("cloid"))
+        if status in ("absent", "terminal"):
+            logger.info(f"Entry intent {asset}: order never filled ({status}); dropped")
+            self._drop_entry_intent(asset)
+            return
+        if status == "filled":
+            # Filled and already flat again (e.g. a rollback before a crash):
+            # record the round trip from the fills, once both legs are visible.
+            fills = self._query_fills(since)
+            if fills is None:
+                return
+            opens = [f for f in fills if f.get("coin") == asset and f.get("dir") == open_dir
+                     and f.get("cloid") == intent["cloid"]]
+            if not opens:
+                return
+            first = min(int(f["time"]) for f in opens)
+            closes = [f for f in fills if f.get("coin") == asset and f.get("dir") == close_dir
+                      and int(f["time"]) >= first]
+            open_sz = sum(float(f["sz"]) for f in opens)
+            if sum(float(f["sz"]) for f in closes) + self._dust(asset) < open_sz:
+                return  # exchange state lags the fills: wait
+            px = _costs.vwap([(float(f["sz"]), float(f["px"])) for f in opens])
+            pos = self._position_from_intent(intent, px, open_sz, first,
+                                             entry_oid=opens[0].get("oid"))
+            self.positions[asset] = pos
+            self.journal["pending_entries"].pop(asset, None)
+            self._save_state()
+            self._settle(pos, 0.0, "exchange_close")
+            return
+        if time.time() * 1000 - int(intent["sent_ms"]) > UNSETTLED_GRACE_MS:
+            self._alert_throttled(f"entry:{asset}", f"Entry intent {asset}: outcome still "
+                                  f"unknown; not resent, checked every cycle", "entry_unknown")
+
+    def _order_status(self, cloid: Optional[str]) -> Optional[str]:
+        """'absent' (exchange never saw it), 'filled', 'terminal' (cancelled or
+        rejected without filling) or None (cannot tell yet)."""
+        info = getattr(self, "info", None)
+        if not cloid or info is None:
+            return None
+        try:
+            r = info.query_order_by_cloid(HYPERLIQUID_ACCOUNT, Cloid.from_str(cloid))
+        except Exception as e:
+            logger.warning(f"Order status query failed for {cloid}: {e}")
+            return None
+        if not isinstance(r, dict):
+            return None
+        if r.get("status") == "unknownOid":
+            return "absent"
+        st = str((r.get("order") or {}).get("status") or "")
+        if st == "filled":
+            return "filled"
+        if not st or st in ("open", "triggered"):
+            return None
+        return "terminal"
 
     @staticmethod
     def _is_price_error(text: str) -> bool:
@@ -731,7 +953,6 @@ class OrderManager:
         would fail identically. Otherwise the failure is treated as transient."""
         t = (text or "").lower()
         return any(k in t for k in ("price", "tick", "significant", "decimal"))
-
     def _submit_sl_order(self, asset: str, size: float, px: float, is_long: bool):
         """Submit ONE reduce-only stop-market order. No rounding/retry here.
 
@@ -782,7 +1003,6 @@ class OrderManager:
 
         logger.error(f"SL order unexpected response for {asset} @ {px}: {result}")
         return None, f"no resting/error/filled in statuses: {statuses}", False
-
     def _place_stop_loss(self, asset: str, size: float, trigger_price: float,
                          is_long: bool = True) -> Optional[int]:
         """Place a hard (reduce-only stop-market) SL: long → sell when price <=
@@ -838,7 +1058,6 @@ class OrderManager:
         )
         self._alert_sl_placement_failed(asset, reason)
         return None
-
     def _cancel_order(self, asset: str, oid: int):
         try:
             self.exchange.cancel(asset, oid)
@@ -846,127 +1065,122 @@ class OrderManager:
             logger.warning(f"Cancel failed: {e}")
 
     # ------------------------------------------------------------------ manage
-
     def manage_open_positions(self, current_prices: dict[str, float],
                               prices_time_ms: Optional[int] = None):
         """Check each position untuk TP/SL/max-hold/structure-break.
 
+        Each position is handled on its own: an error on one is logged and
+        alerted and never stops the others or repeats work already done for
+        them (an exit is removed from state the moment it is confirmed).
+
         `prices_time_ms`: when current_prices was fetched (all_mids) — logged as
         the exit decision timestamp only; no decision reads it."""
-        positions_to_remove = []
-
+        failed = None
         for asset, pos in list(self.positions.items()):
             if asset not in current_prices:
                 continue
-            current_price = current_prices[asset]
-            pct_change = self._direction_pct_change(pos, current_price)
-            # Observability only (MFE/MAE) — reads already-available current_price,
-            # NO decision below may use these. Behavior-neutral.
-            pos.max_favorable_pct = max(pos.max_favorable_pct, pct_change)
-            pos.max_adverse_pct = min(pos.max_adverse_pct, pct_change)
-            time_held_hours = (time.time() * 1000 - pos.entry_time_ms) / 3600_000
+            try:
+                self._manage_position(pos, current_prices[asset], prices_time_ms)
+            except Exception as e:
+                failed = failed or type(e).__name__
+                logger.exception(f"Managing {asset} failed: {e} — other positions continue")
+                self._alert_throttled(f"manage:{asset}", f"Managing {asset} failed: {e}",
+                                      "manage_error")
+        self._flush_outbox()
+        if failed:
+            try:
+                from monitoring.health import HealthMonitor
+                HealthMonitor().on_error(error_type=failed)
+            except Exception:
+                pass
 
-            if time_held_hours >= self._max_hold_hours(pos):
-                favors_hold = self._psar_favors_hold(pos)
-                if favors_hold and time_held_hours < PSAR_HOLD_MAX_HOURS:
-                    logger.info(f"⏳ HOLD_EXTEND {asset}: {time_held_hours:.1f}h, PSAR still favors "
-                                f"{'long' if pos.is_long else 'short'} — holding (TP/SL still active)")
-                    # fall through to SL/TP checks; do NOT continue
-                else:
-                    reason = "max_hold_ceiling" if favors_hold else "max_hold_psar_flip"
-                    logger.info(f"⏰ MAX_HOLD {asset}: {time_held_hours:.1f}h close ({reason})")
-                    # Remove from state ONLY on a confirmed close. If unconfirmed,
-                    # keep it so the next cycle retries (Bug C: no phantom close).
-                    if self._close_full_position(asset, reason, current_price,
-                                                 decision_time_ms=prices_time_ms):
-                        positions_to_remove.append(asset)
-                    continue
+    def _manage_position(self, pos: Position, current_price: float,
+                         prices_time_ms: Optional[int]):
+        asset = pos.asset
+        if pos.pending_exit and not DRY_RUN:
+            return  # an order's outcome is unknown: sync_with_exchange settles it first
+        if pos.be_stop_pending:
+            self._apply_be_stop(pos)
+        pct_change = self._direction_pct_change(pos, current_price)
+        # Observability only (MFE/MAE) — reads already-available current_price,
+        # NO decision below may use these. Behavior-neutral.
+        pos.max_favorable_pct = max(pos.max_favorable_pct, pct_change)
+        pos.max_adverse_pct = min(pos.max_adverse_pct, pct_change)
+        time_held_hours = (time.time() * 1000 - pos.entry_time_ms) / 3600_000
 
-            if self._sl_triggered(pos, current_price):
-                logger.warning(
-                    f"🛑 SL TRIGGERED {asset}: ${current_price:.4f} vs SL ${pos.current_sl_price:.4f}"
-                )
-                if pos.sl_oid:
-                    self._cancel_order(asset, pos.sl_oid)
-                    pos.sl_oid = None
-                reason = "sl" if pos.tp_hit_count == 0 else "be_stop"
-                if pos.sl_mode in ("swing_low", "swing_high"):
-                    reason = "structure_break"
-                # Remove from state ONLY on a confirmed close. If unconfirmed,
-                # keep it so the next cycle retries (Bug C: no phantom close).
-                if self._close_full_position(asset, reason, current_price,
-                                                 decision_time_ms=prices_time_ms):
-                    positions_to_remove.append(asset)
-                continue
+        if time_held_hours >= self._max_hold_hours(pos):
+            favors_hold = self._psar_favors_hold(pos)
+            if favors_hold and time_held_hours < PSAR_HOLD_MAX_HOURS:
+                logger.info(f"⏳ HOLD_EXTEND {asset}: {time_held_hours:.1f}h, PSAR still favors "
+                            f"{'long' if pos.is_long else 'short'} — holding (TP/SL still active)")
+                # fall through to SL/TP checks; do NOT continue
+            else:
+                reason = "max_hold_ceiling" if favors_hold else "max_hold_psar_flip"
+                logger.info(f"⏰ MAX_HOLD {asset}: {time_held_hours:.1f}h close ({reason})")
+                # Leaves state ONLY on a confirmed close (Bug C: no phantom close).
+                self._close_full_position(asset, reason, current_price,
+                                          decision_time_ms=prices_time_ms)
+                return
 
-            # TP iterate. Format normalisasi: (pct, sell_frac, post_action)
-            for i, level in enumerate(pos.tp_levels_remaining):
-                if len(level) == 2:
-                    tp_pct, sell_pct = level
-                    post_action = None
-                else:
-                    tp_pct, sell_pct, post_action = level
+        if self._sl_triggered(pos, current_price):
+            logger.warning(
+                f"🛑 SL TRIGGERED {asset}: ${current_price:.4f} vs SL ${pos.current_sl_price:.4f}"
+            )
+            if pos.sl_oid:
+                self._cancel_order(asset, pos.sl_oid)
+                pos.sl_oid = None
+            reason = "sl" if pos.tp_hit_count == 0 else "be_stop"
+            if pos.sl_mode in ("swing_low", "swing_high"):
+                reason = "structure_break"
+            # Leaves state ONLY on a confirmed close (Bug C: no phantom close).
+            self._close_full_position(asset, reason, current_price,
+                                      decision_time_ms=prices_time_ms)
+            return
 
-                if pct_change >= tp_pct:
-                    is_last_tp = (i == len(pos.tp_levels_remaining) - 1)
-                    ok = self._execute_partial_tp(asset, sell_pct, tp_pct, current_price, is_last_tp,
-                                                  decision_time_ms=prices_time_ms)
-                    if not ok:
-                        # Nothing was sold (None/failed/errored market_close).
-                        # Leave tp_levels_remaining AND the SL UNCHANGED so this
-                        # TP is retried on the next management cycle — never mark
-                        # it done or move SL to breakeven on a phantom fill.
-                        logger.warning(
-                            f"TP +{tp_pct}% for {asset} not executed — "
-                            f"tp_levels/SL unchanged, will retry next cycle"
-                        )
-                        break
-
-                    pos.tp_levels_remaining = pos.tp_levels_remaining[i+1:]
-
-                    if post_action == "breakeven" or (
-                        post_action is None and USE_BREAKEVEN_AFTER_TP1 and pos.tp_hit_count == 1
-                    ):
-                        self._update_stop_loss(pos, pos.entry_price)
-
-                    self._save_state()
-
-                    if not pos.tp_levels_remaining:
-                        positions_to_remove.append(asset)
-                    break
-
-        for asset in positions_to_remove:
-            self._cooldown_until[asset] = time.time() + COOLDOWN_AFTER_CLOSE_MINUTES * 60
-            self.positions.pop(asset, None)
-
-        if positions_to_remove:
-            self._save_state()
+        # TP iterate. Format normalisasi: (pct, sell_frac, post_action)
+        for i, level in enumerate(pos.tp_levels_remaining):
+            tp_pct, sell_pct = level[0], level[1]
+            post_action = level[2] if len(level) > 2 else None
+            if pct_change >= tp_pct:
+                is_last_tp = (i == len(pos.tp_levels_remaining) - 1)
+                ok = self._execute_partial_tp(asset, sell_pct, tp_pct, current_price, is_last_tp,
+                                              decision_time_ms=prices_time_ms,
+                                              level_index=i, post_action=post_action)
+                if not ok:
+                    # Nothing sold, or the outcome is being checked on the
+                    # exchange: TP level and SL stay unchanged for now.
+                    logger.warning(
+                        f"TP +{tp_pct}% for {asset} not executed — "
+                        f"tp_levels/SL unchanged, will retry next cycle"
+                    )
+                break
 
     def _execute_partial_tp(self, asset: str, sell_pct: float, tp_label: float,
                              current_price: float, is_last_tp: bool = False,
-                             decision_time_ms: Optional[int] = None) -> bool:
+                             decision_time_ms: Optional[int] = None,
+                             level_index: int = 0, post_action=None) -> bool:
         """Execute one partial take-profit. `sell_pct` is a fraction of the CURRENT
         remaining_size_coin (not the original size).
 
-        Returns True ONLY when the sell is acknowledged by the exchange
-        (result is a dict with status == "ok") — and ONLY then advances
-        tp_hit_count / remaining_size_coin and records the partial to the DB.
+        Order of operations (defect A):
+          1. the intent (size, TP level, client order id) is saved,
+          2. the IOC is sent,
+          3. on an acknowledged fill, position state (remaining size = what
+             actually filled, TP level, BE flag) and the exit record go to disk
+             in ONE save, before any logging,
+          4. the record is then written to SQLite / tax CSV / HealthMonitor by
+             the outbox, which retries failures and never sells.
 
-        On ANY unacknowledged sell — a None return (the SDK returns None when the
-        coin is no longer in assetPositions), a non-dict result, status != "ok",
-        or an exception — it logs a clear warning, makes NO state change, does NOT
-        raise into manage_open_positions, and returns False so the caller retries
-        the TP on the next management cycle instead of falsely marking it done or
-        moving SL to breakeven on a phantom fill.
-
-        This mirrors the Bug C discipline (never advance state on an unconfirmed
-        exchange action). It intentionally does NOT re-query szi to confirm the
-        reduction the way _close_full_position does: a partial sell is not
-        idempotent, so a false-negative from a lagged user_state read would make
-        the next cycle sell an ADDITIONAL fraction (over-sell). Full closes are
-        reduce_only and safe to retry-until-flat; partials are not. See STEP 3
-        note in test_partial_tp_guard.py."""
+        Returns True only when something was sold. A rejected order (top-level
+        error OR status "ok" with an in-band {"error": ...}) changes nothing. An
+        unknown outcome (exception, unparseable answer) keeps the intent: the
+        next sync asks the exchange (position, fills, order status) before any
+        new sale. The last TP is recorded as a full close only once the
+        exchange confirms the coin flat (finding 7); otherwise the remainder
+        stays managed with the last level kept."""
         pos = self.positions[asset]
+        if pos.pending_exit:
+            return False
         size_to_sell = self._round_size(asset, pos.remaining_size_coin * sell_pct)
 
         if size_to_sell <= 0:
@@ -975,60 +1189,88 @@ class OrderManager:
 
         next_count = pos.tp_hit_count + 1
         tp_label_str = f"tp{next_count}"
+        be = post_action == "breakeven" or (
+            post_action is None and USE_BREAKEVEN_AFTER_TP1 and next_count == 1)
+        cloid = _new_cloid()
+        book = None if DRY_RUN else self._snapshot_book(asset, _costs.BOOK_BEFORE_SEND)
+        send_ms = int(time.time() * 1000)
+        self._begin_exit(pos, "partial", tp_label_str, current_price, decision_time_ms,
+                         send_ms, book, cloid=cloid, size=size_to_sell,
+                         tp_index=level_index, tp_count=next_count, last=is_last_tp, be=be)
 
         if DRY_RUN:
             logger.info(
                 f"[DRY_RUN] TP{next_count} sell {sell_pct*100:.0f}% of remaining "
                 f"{asset} @ +{tp_label}%"
             )
-            pos.tp_hit_count = next_count
-            ex_cost = self._safe_cost(_costs.exit_cost, pos.is_long, current_price,
-                                      decision_time_ms, int(time.time() * 1000), None, None)
-            if is_last_tp:
-                self._on_position_close_full(asset, current_price, tp_label_str,
-                                             exit_cost=ex_cost)
-            else:
-                self._on_position_close_partial(asset, current_price, tp_label_str,
-                                                size_to_sell, exit_cost=ex_cost)
-            pos.remaining_size_coin -= size_to_sell
+            self._settle(pos, pos.remaining_size_coin - size_to_sell, tp_label_str,
+                         response_fills=[(size_to_sell, current_price, None)])
+            self._apply_be_stop(pos)
             return True
 
-        book = self._snapshot_book(asset, _costs.BOOK_BEFORE_SEND)
-        send_ms = int(time.time() * 1000)
         try:
-            result = self.exchange.market_close(asset, sz=size_to_sell)
+            result = self.exchange.market_close(asset, sz=size_to_sell, cloid=Cloid.from_str(cloid))
         except Exception as e:
             logger.warning(
                 f"⚠️ TP execution for {asset} raised (intended sell {size_to_sell} "
-                f"@ +{tp_label}%): {e} — TP NOT advanced, retry next cycle"
+                f"@ +{tp_label}%): {e} — outcome unknown, NOT resent; the exchange "
+                f"is checked next cycle"
             )
             return False
 
-        if not isinstance(result, dict) or result.get("status") != "ok":
+        outcome, detail = _parse_order_response(result)
+        if outcome == "rejected":
+            pos.pending_exit = None
+            self._save_state()
             logger.warning(
                 f"⚠️ TP execution NOT confirmed for {asset} (intended sell "
                 f"{size_to_sell} @ +{tp_label}%, result={result!r}) — nothing sold, "
                 f"TP NOT advanced, retry next cycle"
             )
             return False
+        if outcome == "unknown":
+            logger.warning(f"⚠️ TP {asset}: unreadable answer {result!r} — outcome unknown, "
+                           f"NOT resent; the exchange is checked next cycle")
+            return False
 
-        pos.tp_hit_count = next_count
-        ex_cost = self._safe_cost(
-            _costs.exit_cost, pos.is_long, current_price, decision_time_ms, send_ms,
-            book, _costs.vwap(_costs.filled_from_response(result)))
-        if is_last_tp:
-            self._on_position_close_full(asset, current_price, tp_label_str,
-                                         exit_cost=ex_cost)
-        else:
-            self._on_position_close_partial(asset, current_price, tp_label_str,
-                                            size_to_sell, exit_cost=ex_cost)
-
-        pos.remaining_size_coin -= size_to_sell
+        filled = sum(sz for sz, _, _ in detail)
+        expected_left = max(0.0, pos.remaining_size_coin - filled)
+        exch_left = expected_left
+        if is_last_tp and expected_left <= self._dust(asset):
+            # Finding 7: confirm flat on the exchange before calling it closed.
+            seen = self._exchange_size(asset)
+            exch_left = seen if seen is not None and seen <= expected_left + self._dust(asset) \
+                else None
+        self._settle(pos, exch_left, tp_label_str, response_fills=detail)
+        self._apply_be_stop(pos)
         logger.info(
-            f"✅ TP_HIT {asset} +{tp_label}%: sold {size_to_sell}, "
+            f"✅ TP_HIT {asset} +{tp_label}%: sold {filled}, "
             f"remaining {pos.remaining_size_coin:.4f}"
         )
         return True
+
+    def _apply_be_stop(self, pos: Position):
+        """Move the stop to breakeven after a TP that asks for it. The flag is
+        saved with the TP itself, so a crash in between still moves it later."""
+        if not pos.be_stop_pending or self.positions.get(pos.asset) is not pos:
+            return
+        self._update_stop_loss(pos, pos.entry_price)
+        pos.be_stop_pending = False
+        self._save_state()
+
+    def _exchange_size(self, asset: str) -> Optional[float]:
+        """Absolute size open on the exchange for `asset` (0.0 when none), or
+        None when it cannot be read."""
+        info = getattr(self, "info", None)
+        if info is None:
+            return None
+        try:
+            positions = self._exchange_positions(info.user_state(HYPERLIQUID_ACCOUNT))
+        except Exception as e:
+            logger.warning(f"Position query failed for {asset}: {e}")
+            return None
+        p = positions.get(asset)
+        return abs(float(p["szi"])) if p else 0.0
 
     def _update_stop_loss(self, pos: Position, new_sl_price: float):
         if pos.sl_oid:
@@ -1049,7 +1291,6 @@ class OrderManager:
         pos.current_sl_price = new_sl_price
         pos.sl_oid = new_oid
         logger.info(f"📐 BE_STOP {pos.asset}: SL → ${new_sl_price:.4f} (size={remaining_size})")
-
     def _is_position_flat(self, asset: str) -> Optional[bool]:
         """Re-query the exchange and report whether `asset` has no open position.
 
@@ -1078,7 +1319,6 @@ class OrderManager:
                 except (TypeError, ValueError):
                     return False
         return True  # not present in assetPositions → flat
-
     def _close_confirmed(self, asset: str, result) -> bool:
         """True iff a close attempt is confirmed. The exchange re-query
         (_is_position_flat) is the definitive signal — it catches partial/zero
@@ -1089,13 +1329,13 @@ class OrderManager:
         if flat is None:
             return bool(result) and result.get("status") == "ok"
         return flat
-
     def _attempt_close_until_flat(self, asset: str,
                                   fills_out: Optional[list] = None) -> bool:
         """Market-close `asset`, retrying up to CLOSE_MAX_ATTEMPTS until the
         exchange confirms it flat. Returns True iff confirmed closed. Does NOT
         mutate self.positions or write the trade log — the caller decides what to
-        do with the result (Bug C: never record a close that isn't confirmed)."""
+        do with the result (Bug C: never record a close that isn't confirmed).
+        `fills_out` collects (size, price, oid) of every acknowledged fill."""
         for attempt in range(1, self.CLOSE_MAX_ATTEMPTS + 1):
             result = None
             try:
@@ -1105,9 +1345,10 @@ class OrderManager:
                     f"market_close {asset} attempt {attempt}/{self.CLOSE_MAX_ATTEMPTS} "
                     f"raised: {e}"
                 )
-            # Cost logging only (never affects the close): collect fills.
             if fills_out is not None:
-                fills_out.extend(_costs.filled_from_response(result))
+                outcome, detail = _parse_order_response(result)
+                if outcome == "filled":
+                    fills_out.extend(detail)
             if self._close_confirmed(asset, result):
                 if attempt > 1:
                     logger.info(f"{asset} close confirmed on attempt {attempt}")
@@ -1139,7 +1380,6 @@ class OrderManager:
             )
         except Exception as alert_err:
             logger.warning(f"Failed to send close-failed alert for {asset}: {alert_err}")
-
     def _alert_sl_placement_failed(self, asset: str, reason: str = None):
         """Telegram alert when a hard SL order could not be placed (Bug B).
 
@@ -1157,199 +1397,462 @@ class OrderManager:
             logger.warning(
                 f"Failed to send SL-placement-failed alert for {asset}: {alert_err}"
             )
-
     def _close_full_position(self, asset: str, reason: str, current_price: float,
                              decision_time_ms: Optional[int] = None) -> bool:
         """Close the full remaining position. Returns True ONLY when the close is
-        confirmed flat on the exchange — and ONLY then records it to the DB.
+        confirmed flat on the exchange.
 
-        On an unconfirmed close (error status, None return, zero/partial fill, or
-        an exception) the position is KEPT in self.positions and an alert is sent,
-        so the soft-SL/management loop retries it next cycle. This is the Bug C
-        fix: previously the result was ignored and the trade was recorded closed +
-        popped unconditionally, orphaning still-open positions (the LIT phantom)."""
+        The exit row is written by _settle from the exchange fills (real price,
+        size, time and fee), once per exit key, after the state change is saved.
+        On an unconfirmed close the position is KEPT, whatever did fill is
+        recorded, and an alert is sent (Bug C fix: never a phantom close)."""
         pos = self.positions.get(asset)
-        is_long = pos.is_long if pos is not None else True
-        if DRY_RUN:
-            logger.info(f"[DRY_RUN] Close {asset}: {reason}")
-            ex_cost = self._safe_cost(_costs.exit_cost, is_long, current_price,
-                                      decision_time_ms, int(time.time() * 1000), None, None)
-            self._on_position_close_full(asset, current_price, reason, exit_cost=ex_cost)
-            return True
-
+        if pos is None:
+            return False
+        if pos.pending_exit and not DRY_RUN:
+            return False
         # Cost logging: non-stops snapshot the book just before the send
         # (≤250 ms); stops take no snapshot at all — a stop never waits.
         book = None
-        if reason not in STOP_CLOSE_REASONS:
+        if not DRY_RUN and reason not in STOP_CLOSE_REASONS:
             book = self._snapshot_book(asset, _costs.BOOK_BEFORE_SEND)
-
-        fills: list = []
         send_ms = int(time.time() * 1000)
-        if self._attempt_close_until_flat(asset, fills_out=fills):
-            logger.info(f"✅ CLOSED {asset}: {reason}")
-            ex_cost = self._safe_cost(_costs.exit_cost, is_long, current_price,
-                                      decision_time_ms, send_ms, book,
-                                      _costs.vwap(fills))
-            self._on_position_close_full(asset, current_price, reason, exit_cost=ex_cost)
+        self._begin_exit(pos, "full", reason, current_price, decision_time_ms, send_ms, book)
+
+        if DRY_RUN:
+            logger.info(f"[DRY_RUN] Close {asset}: {reason}")
+            self._settle(pos, 0.0, reason,
+                         response_fills=[(pos.remaining_size_coin, current_price, None)])
             return True
 
+        fills: list = []
+        if self._attempt_close_until_flat(asset, fills_out=fills):
+            logger.info(f"✅ CLOSED {asset}: {reason}")
+            self._settle(pos, 0.0, reason, response_fills=fills)
+            return True
+
+        left = self._exchange_size(asset)
+        if left is not None and self.positions.get(asset) is pos:
+            self._settle(pos, left, reason, response_fills=fills)
+            if self.positions.get(asset) is pos:
+                pos.pending_exit = None   # reduce-only close: a resend can never over-sell
+                self._save_state()
         self._alert_close_failed(asset, reason, retained=True)
         return False
 
-    def _realized_fees_for(self, asset: str, since_ms: int) -> Optional[float]:
-        """Sum the ACTUAL fees (USD) charged on `asset` since `since_ms`, read from
-        the exchange fill history (user_fills). This is the whole round-trip cost
-        for a position opened at entry_time_ms.
+    # ------------------------------------------------------------ exit journal
 
-        Returns None when the query fails OR when there are no matching fills (e.g.
-        DRY_RUN, where no real orders were sent) — the caller then falls back to a
-        taker-rate estimate. Returning None rather than 0.0 on "no fills" is what
-        makes the estimate path run in DRY_RUN. Purely informational — never raises,
-        never affects a close."""
-        try:
-            fills = self.info.user_fills(HYPERLIQUID_ACCOUNT)
-            matched = [
-                f for f in (fills or [])
-                if f.get("coin") == asset and int(f.get("time", 0)) >= since_ms
-            ]
-            if not matched:
-                return None  # no real fills → caller uses the taker-rate estimate
-            return sum(float(f["fee"]) for f in matched)
-        except Exception as e:
-            logger.warning(f"Realized-fee lookup failed for {asset}: {e}")
+    def _begin_exit(self, pos: Position, kind: str, reason: str, decision_px,
+                    decision_ms, send_ms, book=None, **extra):
+        """Write-ahead intent, saved BEFORE the order is sent. If this save fails
+        the order is not sent. A crash or lost answer after the send is settled
+        from the exchange, never by sending again blindly."""
+        pos.pending_exit = {"seq": pos.exit_seq + 1, "kind": kind, "reason": reason,
+                            "decision_px": decision_px, "decision_ms": decision_ms,
+                            "send_ms": send_ms, "book": book, **extra}
+        self._save_state()
+
+    def _query_fills(self, since_ms: int) -> Optional[list]:
+        """Account fills from `since_ms` on (paged), or None if unreadable."""
+        info = getattr(self, "info", None)
+        if DRY_RUN or info is None:
             return None
+
+        def post(payload):
+            return info.user_fills_by_time(HYPERLIQUID_ACCOUNT, payload["startTime"],
+                                           payload.get("endTime"))
+        try:
+            return _fills.fetch_fills_by_time(HYPERLIQUID_ACCOUNT, int(since_ms), post=post)
+        except Exception as e:
+            logger.warning(f"Fill history query failed: {e}")
+            return None
+
+    def _new_close_fills(self, pos: Position, fills: list) -> list:
+        """Closing fills of this position not yet attributed to a recorded exit."""
+        want = "Close Long" if pos.is_long else "Close Short"
+        tids, oids = set(pos.seen_tids), set(pos.seen_oids)
+        return [f for f in fills
+                if f.get("coin") == pos.asset and f.get("dir") == want
+                and int(f.get("time", 0)) >= pos.fills_since_ms
+                and f.get("tid") not in tids and f.get("oid") not in oids]
+
+    def _entry_fee(self, pos: Position, fills: Optional[list]) -> tuple:
+        """(entry fee USD, from fills?). Uses the entry order's own fills; the
+        window starts before the entry was sent, so the fill is never missed."""
+        want = "Open Long" if pos.is_long else "Open Short"
+        opens = [f for f in fills or []
+                 if f.get("coin") == pos.asset and f.get("dir") == want
+                 and int(f.get("time", 0)) >= pos.fills_since_ms
+                 and (pos.entry_oid is None or f.get("oid") == pos.entry_oid)]
+        if opens:
+            return sum(float(f.get("fee") or 0.0) for f in opens), True
+        return pos.entry_size_usd * TAKER_FEE_RATE, False
+
+    def _dust(self, asset: str) -> float:
+        try:
+            return 0.5 * 10 ** -int(self._sz_decimals(asset))
+        except Exception:
+            return 1e-9
+
+    def _settle(self, pos: Position, exch_size: Optional[float], reason: Optional[str] = None,
+                response_fills: Optional[list] = None) -> str:
+        """Record what the exchange has sold of `pos` and bring the position in
+        line, in ONE durable save, then hand the record to the outbox.
+
+        exch_size       size still open on the exchange (None: unknown, so the
+                        sale is recorded but the position is never closed here)
+        response_fills  [(size, price, oid)] from order answers; used only when
+                        the fill history has nothing for this exit (yet)
+        Returns "none" (nothing new sold), "recorded", "pending" (sold, no fill
+        data yet) or "unavailable" (fill history unreadable, nothing to go on).
+        """
+        dust = self._dust(pos.asset)
+        if exch_size is not None:
+            exch_size = max(0.0, float(exch_size))
+            if pos.remaining_size_coin - exch_size <= dust:
+                if exch_size <= dust and pos.remaining_size_coin <= dust:
+                    self._finish_position(pos, None, reason)
+                    return "recorded"
+                return "none"
+
+        fills = self._query_fills(pos.fills_since_ms)
+        new = self._new_close_fills(pos, fills) if fills is not None else []
+        if new:
+            legs = [(float(f["sz"]), float(f["px"])) for f in new]
+            fee = sum(float(f.get("fee") or 0.0) for f in new)
+            exit_ms = max(int(f["time"]) for f in new)
+            oids = sorted({f["oid"] for f in new if f.get("oid") is not None})
+            tids = [f.get("tid") for f in new]
+            source = "fills"
+        elif response_fills:
+            legs = [(sz, px) for sz, px, _ in response_fills]
+            fee = None
+            exit_ms = int(time.time() * 1000)
+            oids = sorted({o for _, _, o in response_fills if o is not None})
+            tids = []
+            source = "simulated" if DRY_RUN else "response"
+        else:
+            return "unavailable" if fills is None else "pending"
+
+        size = sum(sz for sz, _ in legs)
+        vwap = _costs.vwap(legs)
+        remaining_after = max(0.0, pos.remaining_size_coin - size)
+        final = exch_size is not None and remaining_after <= dust and exch_size <= dust
+
+        pending = pos.pending_exit or {}
+        seq = pending.get("seq") or pos.exit_seq + 1
+        key = f"{pos.position_id}:x{seq}"
+        if pending.get("reason"):
+            reason = pending["reason"]
+        elif reason is None:
+            reason = "sl_exchange" if pos.sl_oid is not None and pos.sl_oid in oids \
+                else "exchange_close"
+        notes = [] if final else [f"partial; size_sold={size}"]
+        exit_fee = fee if fee is not None else size * vwap * TAKER_FEE_RATE
+        if fee is None:
+            notes.append("fee=estimate")
+        entry_fee = 0.0
+        if final:
+            entry_fee, actual = self._entry_fee(pos, fills)
+            if not actual:
+                notes.append("entry_fee=estimate")
+        if pos.origin == "orphan":
+            notes.append("orphan: strategy and entry metadata unknown")
+        pnl_usd = self._compute_pnl_usd(pos, vwap, size)
+        logger.info(f"FEE {pos.asset}: source={'actual' if fee is not None else 'estimate'} "
+                    f"value=${exit_fee + entry_fee:.4f} kind={'full' if final else 'partial'} "
+                    f"size_sold={size} strat={pos.strategy_type} tp_hits={pos.tp_hit_count}")
+        decision_px = pending.get("decision_px") if pending else pos.current_sl_price
+        exit_cost = self._safe_cost(
+            _costs.exit_cost, pos.is_long, decision_px,
+            pending.get("decision_ms") or exit_ms, pending.get("send_ms"),
+            pending.get("book"), vwap)
+        trade = dict(
+            asset=pos.asset,
+            side=self._close_side(pos) if final else self._partial_close_side(pos),
+            size_coin=size, size_usd=size * vwap,
+            entry_price=pos.entry_price, exit_price=vwap,
+            entry_time_ms=pos.entry_time_ms, exit_time_ms=exit_ms,
+            pnl_usd=pnl_usd, pnl_pct=self._compute_pnl_pct(pos, vwap),
+            fees_usd=exit_fee + entry_fee, exit_reason=reason,
+            notes="; ".join(notes) or None,
+            strategy_type="unknown" if pos.origin == "orphan" else pos.strategy_type,
+            leverage=pos.leverage, entry_swing_price=pos.entry_swing_price,
+            indicators_snapshot=pos.indicators_snapshot,
+            mfe_pct=pos.max_favorable_pct, mae_pct=pos.max_adverse_pct,
+            run_mode="dry_run" if DRY_RUN else "live",
+            cost=self._cost_columns(pos, exit_cost),
+            record_key=key, exit_price_source=source, exit_oids=oids,
+        )
+        item = {"key": key, "trade": trade,
+                "tax": {"event_type": "trade_close" if final else "trade_partial_close",
+                        "asset": pos.asset, "amount_usd": size * vwap, "pnl_usd": pnl_usd,
+                        "notes": f"reason={reason}" + ("" if final else f" sold={size}")},
+                "health": {"pnl_usd": pnl_usd} if final else None,
+                "done": {}}
+
+        pos.seen_tids.extend(tids)
+        pos.seen_oids.extend(oids)
+        pos.remaining_size_coin = remaining_after
+        pos.exit_seq = max(pos.exit_seq, seq)
+        pos.last_record_key, pos.last_record_pnl = key, pnl_usd
+        pos.unsettled_since_ms = None
+        if pending.get("kind") == "partial" and not (pending.get("last") and not final):
+            pos.tp_hit_count = pending.get("tp_count", pos.tp_hit_count + 1)
+            pos.tp_levels_remaining = pos.tp_levels_remaining[pending.get("tp_index", 0) + 1:]
+            pos.be_stop_pending = bool(pending.get("be")) and not final
+        pos.pending_exit = None
+        self.journal["outbox"].append(item)
+        if final:
+            self._finish_position(pos, item, reason, save=False)
+        self._save_state()
+        self._flush_outbox()
+        return "recorded"
+
+    def _finish_position(self, pos: Position, item: Optional[dict], reason: Optional[str],
+                         save: bool = True):
+        """Remove a position that is flat on the exchange. With no final record
+        of its own (its last exit was recorded as partial before flat was
+        confirmed), that last exit is what reaches the loss limits."""
+        self.positions.pop(pos.asset, None)
+        if reason != "slippage_rollback":
+            self.__dict__.setdefault("_cooldown_until", {})[pos.asset] = \
+                time.time() + COOLDOWN_AFTER_CLOSE_MINUTES * 60
+        if item is None and pos.last_record_key:
+            self.journal["outbox"].append({
+                "key": pos.last_record_key + ":final",
+                "health": {"pnl_usd": pos.last_record_pnl, "key": pos.last_record_key},
+                "done": {}})
+        if save:
+            self._save_state()
+            self._flush_outbox()
+
+    def _flush_outbox(self):
+        """Hand each saved exit record to every sink that has not taken it yet.
+        Each sink is idempotent on the record key, so a crash between a write
+        and the save that marks it done only repeats a no-op. A failing sink is
+        retried on the next call and never blocks the others. Nothing here can
+        send an order."""
+        outbox = self.journal["outbox"]
+        if not outbox:
+            return
+        from monitoring import trade_logger, tax_logger
+        from monitoring.health import HealthMonitor
+        sinks = (
+            ("db", "trade", lambda it: trade_logger.log_trade(**it["trade"])),
+            ("unresolved", "unresolved",
+             lambda it: trade_logger.log_unresolved_exit(**it["unresolved"])),
+            ("tax", "tax", lambda it: tax_logger.log_taxable_event(record_key=it["key"],
+                                                                     **it["tax"])),
+            ("health", "health", lambda it: HealthMonitor().on_trade_close(
+                it["health"]["pnl_usd"], INITIAL_CAPITAL_USD,
+                key=it["health"].get("key", it["key"]))),
+        )
+        changed = False
+        for item in list(outbox):
+            done = item.setdefault("done", {})
+            for sink, field_name, write in sinks:
+                if done.get(sink) or not item.get(field_name):
+                    continue
+                try:
+                    write(item)
+                except Exception as e:
+                    logger.error(f"Record {item['key']}: {sink} write failed ({e}); kept for retry")
+                    if not item.get("alerted"):
+                        item["alerted"] = True
+                        changed = True
+                        self._alert(f"Trade record {item['key']} not yet written to {sink}: "
+                                    f"{e}. Kept for retry, no order affected.", "record_retry")
+                    continue
+                done[sink] = True
+                changed = True
+            if all(done.get(s) or not item.get(f) for s, f, _ in sinks):
+                outbox.remove(item)
+                changed = True
+        if changed:
+            try:
+                self._save_state()
+            except Exception as e:
+                logger.error(f"State save after outbox flush failed: {e}")
+
+    # ------------------------------------------------------------ exchange sync
+
+    def sync_with_exchange(self) -> bool:
+        """Once per management cycle (live only), from one positions read:
+          * exits the bot has not recorded (hard SL fills between cycles or while
+            the bot was down, lost order answers, crash recovery) are written
+            from the fill history, once each,
+          * entry intents with an unknown outcome are resolved,
+          * positions the bot does not know (orphans) are adopted, and
+          * a position without a hard stop gets one.
+        Never sends an opening or closing order. Returns False (and changes
+        nothing) when the exchange cannot be read."""
+        if DRY_RUN:
+            return True
+        info = getattr(self, "info", None)
+        if info is None:
+            return False
+        try:
+            exch = self._exchange_positions(info.user_state(HYPERLIQUID_ACCOUNT))
+        except Exception as e:
+            logger.warning(f"Exchange sync skipped: positions unreadable ({e})")
+            return False
+        for asset, intent in list(self.journal["pending_entries"].items()):
+            self._isolated(asset, self._resolve_pending_entry, intent, exch.get(asset))
+        for asset, pos in list(self.positions.items()):
+            self._isolated(asset, self._sync_position, pos, exch.get(asset))
+        adopted = [a for a, p in exch.items()
+                   if a not in self.positions and a not in self.journal["pending_entries"]
+                   and self._isolated(a, self._adopt_orphan, a, p, "SYNC")]
+        if adopted:
+            self._alert(f"SYNC: adopted {len(adopted)} exchange orphan position(s): {adopted}",
+                        "reconcile_orphan")
+        self._protect_unprotected()
+        self._flush_outbox()
+        return True
+
+    def _sync_position(self, pos: Position, exch_pos: Optional[dict],
+                       grace_ms: int = UNSETTLED_GRACE_MS):
+        exch_size = 0.0
+        if exch_pos is not None:
+            szi = float(exch_pos["szi"])
+            if (szi > 0) == pos.is_long:
+                exch_size = abs(szi)
+            else:
+                logger.error(f"{pos.asset}: exchange holds the opposite direction; "
+                             f"treating the managed position as closed")
+        status = self._settle(pos, exch_size)
+        if status == "none":
+            if pos.pending_exit and self.positions.get(pos.asset) is pos:
+                self._resolve_unsold_exit(pos)
+        elif status in ("pending", "unavailable"):
+            self._handle_unsettled(pos, exch_size, status, grace_ms)
+
+    def _resolve_unsold_exit(self, pos: Position):
+        """The exchange shows nothing sold for a pending exit. Clear it only
+        when that is certain, so the TP can be retried without over-selling."""
+        pe = pos.pending_exit
+        if pe.get("kind") == "full":
+            clear = True        # reduce-only close of the whole size: a resend is safe
+        else:
+            clear = self._order_status(pe.get("cloid")) in ("absent", "terminal")
+        if clear:
+            logger.info(f"{pos.asset}: pending {pe.get('reason')} did not execute; cleared")
+            pos.pending_exit = None
+            self._save_state()
+
+    def _handle_unsettled(self, pos: Position, exch_size: float, status: str,
+                          grace_ms: int = UNSETTLED_GRACE_MS):
+        """Size left the exchange but no fill explains it yet. Fills usually
+        appear within seconds; after UNSETTLED_GRACE_MS with a readable history
+        the gap is recorded as unresolved and alerted. No price is invented."""
+        now = int(time.time() * 1000)
+        if pos.unsettled_since_ms is None:
+            pos.unsettled_since_ms = now
+            self._save_state()
+            if grace_ms > 0 or status == "unavailable":
+                return
+        if status == "unavailable":
+            self._alert_throttled(f"fills:{pos.asset}", f"{pos.asset}: size left the exchange "
+                                  f"but the fill history is unreadable; retrying",
+                                  "fills_unavailable")
+            return
+        if now - pos.unsettled_since_ms < grace_ms:
+            return
+        missing = pos.remaining_size_coin - exch_size
+        reason = (pos.pending_exit or {}).get("reason") or "exchange_close"
+        seq = (pos.pending_exit or {}).get("seq") or pos.exit_seq + 1
+        key = f"{pos.position_id}:x{seq}"
+        item = {"key": key, "done": {}, "unresolved": dict(
+            record_key=key, asset=pos.asset, position_id=pos.position_id,
+            side=self._close_side(pos), size_coin=missing, entry_price=pos.entry_price,
+            entry_time_ms=pos.entry_time_ms, detected_at_ms=now, reason=reason,
+            notes="no matching exchange fill found; exit price unknown")}
+        self._alert(f"⚠️ {pos.asset}: {missing} left the exchange with no matching fill. "
+                    f"Kept as an unresolved record (no price invented); the loss limits "
+                    f"do not include it.", "exit_unresolved")
+        pe = pos.pending_exit or {}
+        if pe.get("kind") == "partial":     # the TP did sell: never sell it again
+            pos.tp_hit_count = pe.get("tp_count", pos.tp_hit_count + 1)
+            pos.tp_levels_remaining = pos.tp_levels_remaining[pe.get("tp_index", 0) + 1:]
+            pos.be_stop_pending = bool(pe.get("be")) and exch_size > self._dust(pos.asset)
+        pos.remaining_size_coin = exch_size
+        pos.exit_seq = max(pos.exit_seq, seq)
+        pos.pending_exit = None
+        pos.unsettled_since_ms = None
+        self.journal["outbox"].append(item)
+        if exch_size <= self._dust(pos.asset):
+            self._finish_position(pos, item, reason, save=False)
+        self._save_state()
+        self._flush_outbox()
+
+    def _adopt_orphan(self, asset: str, p: dict, tag: str) -> bool:
+        """A position on the exchange the bot has no record of. Managed with
+        the spot defaults (pct SL), marked origin='orphan' so its records say the
+        strategy is unknown; leverage comes from the exchange and the entry time
+        from the fills when they show it."""
+        try:
+            entry_price = float(p["entryPx"])
+        except (KeyError, ValueError, TypeError):
+            logger.warning(f"{tag}: skipping orphan {asset}: missing entryPx")
+            return False
+        size_coin = abs(float(p["szi"]))
+        is_long = float(p["szi"]) > 0
+        try:
+            leverage = int((p.get("leverage") or {}).get("value") or 1)
+        except (TypeError, ValueError, AttributeError):
+            leverage = 1
+        now = int(time.time() * 1000)
+        entry_ms = now
+        fills = self._query_fills(now - ORPHAN_FILL_LOOKBACK_MS)
+        for cyc in _fills.reconstruct_positions(fills or []):
+            if cyc["coin"] == asset and cyc["close_time_ms"] is None \
+                    and cyc["is_long"] == is_long and not cyc["truncated"]:
+                entry_ms = cyc["open_time_ms"]
+        sl_price = entry_price * (1 + SPOT["cutloss_pct"] / 100) if is_long \
+            else entry_price * (1 - SPOT["cutloss_pct"] / 100)
+        self.positions[asset] = Position(
+            asset=asset,
+            entry_price=entry_price,
+            entry_size_coin=size_coin,
+            remaining_size_coin=size_coin,
+            entry_size_usd=size_coin * entry_price,
+            entry_time_ms=entry_ms,
+            tp_levels_remaining=_normalize_tp_levels(SPOT["take_profits"]),
+            initial_sl_price=sl_price,
+            current_sl_price=sl_price,
+            strategy_type="spot",
+            leverage=leverage,
+            is_long=is_long,
+            sl_mode="pct",
+            origin="orphan",
+        )
+        logger.warning(
+            f"{tag}: adopted orphan {asset}: {size_coin} @ "
+            f"${entry_price:.4f}, SL target=${sl_price:.4f}"
+            + ("" if entry_ms != now else " (entry time unknown: no opening fill found)")
+        )
+        self._save_state()
+        return True
+
+    def _protect_unprotected(self):
+        """Give every live position without a hard stop one (checking first for
+        a stop already resting), at most once per SL_RETRY_INTERVAL_SEC each."""
+        retry_at = self.__dict__.setdefault("_sl_retry_at", {})
+        now = time.time()
+        due = [a for a, p in self.positions.items()
+               if p.sl_oid is None and p.current_sl_price > 0 and not p.pending_exit
+               and p.remaining_size_coin > self._dust(a) and now >= retry_at.get(a, 0)]
+        if not due:
+            return
+        for a in due:
+            retry_at[a] = now + SL_RETRY_INTERVAL_SEC
+        self._sync_stop_losses(due, "SL PROTECT")
 
     def _cost_columns(self, pos: Position, exit_cost: Optional[dict]) -> dict:
         cost = dict(pos.entry_cost or {})
         cost.update(exit_cost or {})
         return cost
-
-    def _on_position_close_partial(self, asset: str, exit_price: float,
-                                    exit_reason: str, size_sold: float,
-                                    exit_cost: Optional[dict] = None):
-        from monitoring.trade_logger import log_trade
-        from monitoring.tax_logger import log_taxable_event
-
-        pos = self.positions.get(asset)
-        if not pos:
-            return
-
-        pnl_usd = self._compute_pnl_usd(pos, exit_price, size_sold)
-        pnl_pct = self._compute_pnl_pct(pos, exit_price)
-        size_usd = size_sold * exit_price
-
-        # Fee: this partial's own taker fee (estimate). Accumulate on the Position
-        # so the full-close row can subtract it and keep SUM(fees_usd) == round-trip
-        # total. Fee math is best-effort and must never block the close.
-        fees_usd = 0.0
-        try:
-            fees_usd = size_usd * TAKER_FEE_RATE
-            pos.fees_partial_usd = (pos.fees_partial_usd or 0.0) + fees_usd
-        except Exception as e:
-            logger.warning(f"Partial fee computation failed for {asset}: {e}")
-            fees_usd = 0.0
-
-        try:
-            logger.info(f"FEE {asset}: source=partial_estimate value=${fees_usd:.4f} "
-                        f"size_sold={size_sold}")
-        except Exception:
-            pass
-
-        log_trade(
-            asset=asset,
-            side=self._partial_close_side(pos),
-            size_coin=size_sold,
-            size_usd=size_usd,
-            entry_price=pos.entry_price,
-            exit_price=exit_price,
-            entry_time_ms=pos.entry_time_ms,
-            exit_time_ms=int(time.time() * 1000),
-            pnl_usd=pnl_usd,
-            pnl_pct=pnl_pct,
-            fees_usd=fees_usd,
-            exit_reason=exit_reason,
-            notes=f"partial; size_sold={size_sold}",
-            strategy_type=pos.strategy_type,
-            leverage=pos.leverage,
-            entry_swing_price=pos.entry_swing_price,
-            indicators_snapshot=pos.indicators_snapshot,
-            mfe_pct=pos.max_favorable_pct,
-            mae_pct=pos.max_adverse_pct,
-            run_mode="dry_run" if DRY_RUN else "live",
-            cost=self._cost_columns(pos, exit_cost),
-        )
-        log_taxable_event(
-            "trade_partial_close", asset, size_usd,
-            pnl_usd=pnl_usd, notes=f"reason={exit_reason} sold={size_sold}",
-        )
-
-    def _on_position_close_full(self, asset: str, exit_price: float, exit_reason: str,
-                                exit_cost: Optional[dict] = None):
-        from monitoring.trade_logger import log_trade
-        from monitoring.tax_logger import log_taxable_event
-        from monitoring.health import HealthMonitor
-
-        pos = self.positions.get(asset)
-        if not pos:
-            return
-
-        remaining = pos.remaining_size_coin
-        pnl_usd = self._compute_pnl_usd(pos, exit_price, remaining)
-        pnl_pct = self._compute_pnl_pct(pos, exit_price)
-        size_usd = remaining * exit_price
-
-        # Fee: prefer the ACTUAL round-trip fees from fills; fall back to an
-        # entry+exit taker estimate when fills are unavailable (e.g. DRY_RUN).
-        # Subtract fees already logged on this position's partial rows so the
-        # per-position SUM(fees_usd) equals the round-trip total. Best-effort —
-        # must never block the close.
-        fees_usd = 0.0
-        try:
-            actual = self._realized_fees_for(asset, pos.entry_time_ms)
-            if actual is not None:
-                round_trip = actual                                # whole round-trip actual
-            else:
-                round_trip = pos.entry_size_usd * TAKER_FEE_RATE * 2  # entry+exit estimate
-            fees_usd = max(0.0, round_trip - (pos.fees_partial_usd or 0.0))
-        except Exception as e:
-            logger.warning(f"Fee computation failed for {asset}: {e}")
-            fees_usd = 0.0
-
-        try:
-            _src = "actual" if actual is not None else "estimate"
-            logger.info(f"FEE {asset}: source={_src} value=${fees_usd:.4f} "
-                        f"strat={pos.strategy_type} tp_hits={pos.tp_hit_count}")
-        except Exception:
-            pass
-
-        log_trade(
-            asset=asset,
-            side=self._close_side(pos),
-            size_coin=remaining,
-            size_usd=size_usd,
-            entry_price=pos.entry_price,
-            exit_price=exit_price,
-            entry_time_ms=pos.entry_time_ms,
-            exit_time_ms=int(time.time() * 1000),
-            pnl_usd=pnl_usd,
-            pnl_pct=pnl_pct,
-            fees_usd=fees_usd,
-            exit_reason=exit_reason,
-            strategy_type=pos.strategy_type,
-            leverage=pos.leverage,
-            entry_swing_price=pos.entry_swing_price,
-            indicators_snapshot=pos.indicators_snapshot,
-            mfe_pct=pos.max_favorable_pct,
-            mae_pct=pos.max_adverse_pct,
-            run_mode="dry_run" if DRY_RUN else "live",
-            cost=self._cost_columns(pos, exit_cost),
-        )
-        log_taxable_event(
-            "trade_close", asset, size_usd,
-            pnl_usd=pnl_usd, notes=f"reason={exit_reason}",
-        )
-        HealthMonitor().on_trade_close(pnl_usd, INITIAL_CAPITAL_USD)
-
     def get_open_positions_value_usd(self, current_prices: dict[str, float]) -> float:
         total = 0
         for asset, pos in self.positions.items():

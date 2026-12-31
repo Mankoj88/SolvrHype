@@ -11,6 +11,7 @@ backward-compat) and rounding.
 
 import json
 import pytest
+from unittest.mock import MagicMock
 
 pytestmark = [pytest.mark.unit, pytest.mark.blocker]
 
@@ -150,7 +151,14 @@ class TestBug03SlFullClose:
         om._szDecimals_cache = {"BTC": 5}
         om._cooldown_until = {}
         om.STATE_FILE = tmp_path / "positions.json"
-        monkeypatch.setattr(om, "_on_position_close_full", lambda *a, **kw: None)
+        for _sink in ("monitoring.trade_logger.log_trade",
+                      "monitoring.tax_logger.log_taxable_event",
+                      "monitoring.health.HealthMonitor"):
+            monkeypatch.setattr(_sink, MagicMock())
+        # A real-shape answer: the close filled the remaining size at 94.
+        mock_hl_exchange.market_close.return_value = {
+            "status": "ok", "response": {"type": "order", "data": {"statuses": [
+                {"filled": {"totalSz": "0.4", "avgPx": "94.0", "oid": 9}}]}}}
 
         pos = Position.from_dict(make_position(
             entry_size_coin=1.0,
@@ -284,6 +292,11 @@ class TestBug05StartupReconciliation:
             "withdrawable": "1000.0",
         }
         om.positions = {"BTC": Position.from_dict(make_position())}
+        # Readable fill history with no fill for BTC: the exit cannot be priced,
+        # so it is dropped from management as an unresolved, alerted record.
+        mock_hl_info.user_fills_by_time.return_value = []
+        alert = MagicMock()
+        monkeypatch.setattr("notifications.telegram.notify_critical_error", alert)
 
         reconcile = (
             getattr(om, "reconcile_with_exchange", None)

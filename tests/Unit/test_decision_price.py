@@ -63,7 +63,7 @@ class TestMigrationV4:
                       "exit_time_utc) VALUES ('BTC','long_close',1,100,2.5,'2026-06-01T00:00:00+00:00')")
             c.execute("PRAGMA user_version = 3")
         trade_logger.init_db()
-        assert _ver(db) == trade_logger.SCHEMA_VERSION == 4
+        assert _ver(db) == trade_logger.SCHEMA_VERSION >= 4
         assert {"run_mode", *costs.COST_COLUMNS} <= _cols(db)
         with sqlite3.connect(db) as c:
             c.row_factory = sqlite3.Row
@@ -77,15 +77,16 @@ class TestMigrationV4:
         trade_logger.init_db()
         cols = _cols(db)
         trade_logger.init_db()
-        assert _cols(db) == cols and _ver(db) == 4
+        assert _cols(db) == cols and _ver(db) == trade_logger.SCHEMA_VERSION
 
     def test_fresh_db_ends_at_v4(self, tl):
         trade_logger, db = tl
         trade_logger.init_db()
-        assert _ver(db) == 4
+        assert _ver(db) == trade_logger.SCHEMA_VERSION >= 4
 
     def test_seeded_db_fixture_uses_real_schema(self, seeded_db):
-        assert _ver(seeded_db) == 4
+        from monitoring import trade_logger
+        assert _ver(seeded_db) == trade_logger.SCHEMA_VERSION >= 4
         assert {"asset", "size_coin", "run_mode", "exit_fill_px"} <= _cols(seeded_db)
 
     def test_log_trade_writes_run_mode_and_whitelisted_cost(self, tl):
@@ -235,6 +236,15 @@ class TestBookFetchNeverBlocks:
         called.assert_not_called()
 
 
+def _capture_rows(monkeypatch):
+    """The trade row each exit writes (log_trade kwargs); tax and health stubbed."""
+    log = MagicMock()
+    monkeypatch.setattr("monitoring.trade_logger.log_trade", log)
+    monkeypatch.setattr("monitoring.tax_logger.log_taxable_event", MagicMock())
+    monkeypatch.setattr("monitoring.health.HealthMonitor", MagicMock())
+    return log
+
+
 def _open_pos(om, **kw):
     base = dict(asset="BTC", entry_price=100.0, entry_size_coin=1.0, entry_size_usd=100.0,
                 entry_time_ms=int(time.time() * 1000) - 60_000, tp_levels_remaining=[],
@@ -251,7 +261,7 @@ class TestExitOrdering:
                             lambda *a, **k: (calls.append("book"), _book())[1])
         om.exchange.market_close = MagicMock(
             side_effect=lambda *a, **k: (calls.append("send"), _fill("99.90"))[1])
-        om._on_position_close_full = MagicMock()
+        self.rows = _capture_rows(monkeypatch)
         return calls
 
     @pytest.mark.parametrize("reason", ["sl", "be_stop", "structure_break"])
@@ -260,7 +270,7 @@ class TestExitOrdering:
         _open_pos(om)
         assert om._close_full_position("BTC", reason, 100.0, decision_time_ms=123)
         assert calls == ["send"], "a stop must make no book request at all"
-        ex = om._on_position_close_full.call_args.kwargs["exit_cost"]
+        ex = self.rows.call_args.kwargs["cost"]
         assert ex["exit_book_timing"] is None and ex["exit_book_mid"] is None
         assert ex["exit_fill_px"] == pytest.approx(99.90)
         assert ex["exit_is_decision_bps"] == pytest.approx(10.0)   # sold 99.90 vs 100
@@ -275,12 +285,12 @@ class TestExitOrdering:
         om.info.user_state = MagicMock(side_effect=[
             {"assetPositions": [{"position": {"coin": "BTC", "szi": "0.6"}}]},
             {"assetPositions": []}])
-        om._on_position_close_full = MagicMock()
+        rows = _capture_rows(monkeypatch)
         _open_pos(om)
         assert om._close_full_position("BTC", "sl", 100.0) is True
         assert om.exchange.market_close.call_count == 2
         fetch.assert_not_called()
-        ex = om._on_position_close_full.call_args.kwargs["exit_cost"]
+        ex = rows.call_args.kwargs["cost"]
         assert ex["exit_fill_px"] == pytest.approx((0.4 * 99.9 + 0.6 * 99.7) / 1.0)
 
     def test_max_hold_snapshots_before_send(self, om, monkeypatch):
@@ -288,7 +298,7 @@ class TestExitOrdering:
         _open_pos(om)
         assert om._close_full_position("BTC", "max_hold_ceiling", 100.0)
         assert calls == ["book", "send"]
-        ex = om._on_position_close_full.call_args.kwargs["exit_cost"]
+        ex = self.rows.call_args.kwargs["cost"]
         assert ex["exit_book_timing"] == "before_send"
 
     def test_failed_book_on_max_hold_still_closes(self, om, monkeypatch):
@@ -296,20 +306,20 @@ class TestExitOrdering:
             raise TimeoutError("slow")
         monkeypatch.setattr(om_mod, "_fetch_l2_top", boom)
         om.exchange.market_close = MagicMock(return_value=_fill("99.9"))
-        om._on_position_close_full = MagicMock()
+        self.rows = _capture_rows(monkeypatch)
         _open_pos(om)
         assert om._close_full_position("BTC", "max_hold_ceiling", 100.0) is True
-        ex = om._on_position_close_full.call_args.kwargs["exit_cost"]
+        ex = self.rows.call_args.kwargs["cost"]
         assert ex["exit_book_mid"] is None and ex["exit_fill_px"] == pytest.approx(99.9)
 
     def test_partial_tp_records_fill_and_book(self, om, monkeypatch):
         monkeypatch.setattr(om_mod, "_fetch_l2_top", lambda *a, **k: _book())
         om.exchange.market_close = MagicMock(return_value=_fill("103.0", "0.5"))
-        om._on_position_close_partial = MagicMock()
+        self.rows = _capture_rows(monkeypatch)
         _open_pos(om)
         assert om._execute_partial_tp("BTC", 0.5, 3.0, 103.1, is_last_tp=False,
                                       decision_time_ms=5)
-        ex = om._on_position_close_partial.call_args.kwargs["exit_cost"]
+        ex = self.rows.call_args.kwargs["cost"]
         assert ex["exit_fill_px"] == pytest.approx(103.0)
         assert ex["exit_decision_px"] == pytest.approx(103.1)
         assert ex["exit_book_timing"] == "before_send"
@@ -330,7 +340,10 @@ class TestRowWrittenEndToEnd:
             c.row_factory = sqlite3.Row
             row = dict(c.execute("SELECT * FROM trades").fetchone())
         assert row["run_mode"] == "live"
-        assert row["exit_price"] == 100.0            # unchanged: still the decision mid
+        # Audit finding 5: exit_price is the fill VWAP now; the decision mid
+        # stays in exit_decision_px.
+        assert row["exit_price"] == pytest.approx(99.80)
+        assert row["exit_decision_px"] == 100.0
         assert row["exit_fill_px"] == pytest.approx(99.80)
         assert row["exit_is_decision_bps"] == pytest.approx(20.0)
         assert row["entry_decision_px"] == 100.0

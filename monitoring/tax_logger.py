@@ -43,9 +43,17 @@ def _fetch_usd_idr() -> float:
 
 
 def log_taxable_event(event_type: str, asset: str, amount_usd: float,
-                      pnl_usd: Optional[float] = None, notes: str = ""):
+                      pnl_usd: Optional[float] = None, notes: str = "",
+                      record_key: Optional[str] = None):
+    """Append one taxable event. With `record_key` the append is idempotent:
+    an event whose key is already in the file is not written again."""
     TAX_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     file_exists = TAX_LOG_PATH.exists()
+    if record_key:
+        tag = f"key={record_key}"
+        if file_exists and tag in TAX_LOG_PATH.read_text(encoding="utf-8", errors="ignore"):
+            return
+        notes = f"{notes} {tag}".strip()
     
     rate_idr = _fetch_usd_idr()
     now_utc = datetime.now(timezone.utc)

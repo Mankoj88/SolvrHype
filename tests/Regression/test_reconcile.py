@@ -18,8 +18,9 @@ Two behaviours are pinned here:
    fire once the interval elapses, and a reconcile failure must never crash the
    loop.
 
-Plus orphan adoption (exchange-only → state) and ghost cleanup (state-only →
-removed, NO DB close row, alert only).
+Plus orphan adoption (exchange-only → state) and ghost settlement (state-only →
+recorded from the exchange fill, or an unresolved record plus alert when no
+fill exists; never an invented price).
 
 Harness: object.__new__(OrderManager) / object.__new__(Solvira), the established
 pattern in this repo.
@@ -171,22 +172,60 @@ def test_exchange_orphan_adopted_and_alerts(monkeypatch, make_om):
     assert any("orphan" in str(c.args[0]).lower() for c in alert.call_args_list)
 
 
-def test_state_ghost_removed_no_db_row(monkeypatch, make_om):
-    """A position in state but NOT on the exchange is removed + alerted, and NO DB
-    close row is written (real exit unknown)."""
+# Replaced test_state_ghost_removed_no_db_row (audit finding 4). That test pinned
+# the old behaviour: a position that left the exchange between loops, or while
+# the bot was down, was dropped as a "ghost" with no DB row, so every hard-SL
+# loss went unrecorded and never reached the loss limits. Now the exit is
+# recovered from the exchange fill history. Only when no fill exists is it kept
+# as a visible unresolved record plus an alert, still with no invented price.
+
+def _sl_fill(px="94.5", sz="0.4", oid=888, tid=1):
+    return {"coin": "BTC", "px": px, "sz": sz, "side": "A", "dir": "Close Long",
+            "time": int(time.time() * 1000), "startPosition": sz, "oid": oid,
+            "tid": tid, "fee": "0.017", "feeToken": "USDC", "hash": "0x1",
+            "crossed": True, "closedPnl": "-2.2"}
+
+
+def test_ghost_with_sl_fill_is_recorded_from_the_fill(monkeypatch, make_om, tmp_path):
+    from monitoring import trade_logger
+    import sqlite3
     monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
+    trade_logger.init_db()
+    health = MagicMock()
+    monkeypatch.setattr("monitoring.health.HealthMonitor", MagicMock(return_value=health))
+    om = make_om(user_state=_empty_state())   # BTC in state, gone on the exchange
+    om.positions["BTC"].sl_oid = 888          # its resting hard SL filled
+    om.info.user_fills_by_time = MagicMock(return_value=[_sl_fill(oid=888)])
+
+    om._reconcile_with_exchange(periodic=True)
+    om._reconcile_with_exchange(periodic=True)  # a second pass must not add anything
+
+    assert "BTC" not in om.positions
+    with sqlite3.connect(trade_logger.DB_PATH) as c:
+        rows = c.execute("SELECT exit_price, size_coin, exit_price_source, exit_reason "
+                         "FROM trades").fetchall()
+    assert rows == [(94.5, 0.4, "fills", "sl_exchange")]
+    assert health.on_trade_close.call_count == 1
+
+
+def test_ghost_without_any_fill_is_an_unresolved_alerted_record(monkeypatch, make_om):
+    from monitoring import trade_logger
+    import sqlite3
+    monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
+    trade_logger.init_db()
     alert = MagicMock()
-    log_trade = MagicMock()
     monkeypatch.setattr("notifications.telegram.notify_critical_error", alert)
-    monkeypatch.setattr("monitoring.trade_logger.log_trade", log_trade)
-    om = make_om(user_state=_empty_state())  # BTC in state, nothing on exchange
+    om = make_om(user_state=_empty_state())
+    om.info.user_fills_by_time = MagicMock(return_value=[])
 
     om._reconcile_with_exchange(periodic=True)
 
-    assert "BTC" not in om.positions, "ghost must be removed from state"
-    log_trade.assert_not_called()                  # core: NO fabricated DB close row
-    assert alert.called, "ghost cleanup must fire a Telegram alert"
-    assert any("ghost" in str(c.args[0]).lower() for c in alert.call_args_list)
+    assert "BTC" not in om.positions, "an exit with no fill is not managed any more"
+    with sqlite3.connect(trade_logger.DB_PATH) as c:
+        assert c.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 0  # no invented price
+        unresolved = c.execute("SELECT asset, status FROM unresolved_exits").fetchall()
+    assert unresolved == [("BTC", "open")]
+    assert alert.called
 
 
 # ---------------------------------------------------------------------------
