@@ -197,6 +197,7 @@ class Position:
     be_stop_pending: bool = False
     unresolved_key: Optional[str] = None          # an exit recorded with no fill yet
     unresolved_until_ms: Optional[int] = None     # its fill, when it shows, is older
+    unresolved_size: Optional[float] = None       # and adds up to at most this size
 
     def __post_init__(self):
         if self.remaining_size_coin is None:
@@ -946,24 +947,30 @@ class OrderManager:
     def _order_status(self, cloid: Optional[str]) -> Optional[str]:
         """'absent' (exchange never saw it), 'filled', 'terminal' (cancelled or
         rejected without filling) or None (cannot tell yet)."""
+        return self._query_order(cloid)[0]
+
+    def _query_order(self, cloid: Optional[str]) -> tuple:
+        """(status as _order_status gives it, the order's oid or None)."""
         info = getattr(self, "info", None)
         if not cloid or info is None:
-            return None
+            return None, None
         try:
             r = info.query_order_by_cloid(HYPERLIQUID_ACCOUNT, Cloid.from_str(cloid))
         except Exception as e:
             logger.warning(f"Order status query failed for {cloid}: {e}")
-            return None
+            return None, None
         if not isinstance(r, dict):
-            return None
+            return None, None
         if r.get("status") == "unknownOid":
-            return "absent"
-        st = str((r.get("order") or {}).get("status") or "")
+            return "absent", None
+        order = r.get("order") or {}
+        oid = (order.get("order") or {}).get("oid")
+        st = str(order.get("status") or "")
         if st == "filled":
-            return "filled"
+            return "filled", oid
         if not st or st in ("open", "triggered"):
-            return None
-        return "terminal"
+            return None, oid
+        return "terminal", oid
 
     @staticmethod
     def _is_price_error(text: str) -> bool:
@@ -1516,7 +1523,13 @@ class OrderManager:
     def _settle(self, pos: Position, exch_size: Optional[float], reason: Optional[str] = None,
                 response_fills: Optional[list] = None) -> str:
         """Record what the exchange has sold of `pos` and bring the position in
-        line, in ONE durable save, then hand the record to the outbox.
+        line, one durable save per exit, then hand each record to the outbox.
+
+        New closing fills are attributed by ORDER, never by time alone: the
+        pending exit's own order (its cloid / oid), the resting stop (sl_oid),
+        the late fill of an unresolved record (oldest first, up to its size),
+        and anything else. Each is its own exit with its own key, so a stop that
+        fills while a TP answer is lost is two records, not one blended one.
 
         exch_size       size still open on the exchange (None: unknown, so the
                         sale is recorded but the position is never closed here)
@@ -1526,39 +1539,117 @@ class OrderManager:
         data yet) or "unavailable" (fill history unreadable, nothing to go on).
         """
         dust = self._dust(pos.asset)
+        matched = False
         if exch_size is not None:
             exch_size = max(0.0, float(exch_size))
             if pos.remaining_size_coin - exch_size <= dust:
                 if exch_size <= dust and pos.remaining_size_coin <= dust:
                     self._finish_position(pos, None, reason)
                     return "recorded"
-                return "none"
+                if not pos.unresolved_key:
+                    return "none"
+                matched = True      # only look for the late fill of the unresolved exit
 
         fills = self._query_fills(pos.fills_since_ms)
         new = self._new_close_fills(pos, fills) if fills is not None else []
-        if pos.unresolved_key and new:
-            late = [f for f in new if int(f["time"]) <= pos.unresolved_until_ms]
+        pending = pos.pending_exit or {}
+        stop = [f for f in new if pos.sl_oid is not None and f.get("oid") == pos.sl_oid]
+        rest = [f for f in new if f not in stop]
+        mine = self._pending_fills(pending, rest, response_fills)
+        other = [f for f in rest if f not in mine]
+        resolved = False
+        if pos.unresolved_key:
+            late = self._late_fills(pos, other + stop)
             if late:
                 self._resolve_unresolved(pos, late)
-                new = [f for f in new if f not in late]
-                if exch_size is not None and pos.remaining_size_coin - exch_size <= dust:
-                    return "recorded"
-        if new:
-            legs = [(float(f["sz"]), float(f["px"])) for f in new]
-            fee = sum(float(f.get("fee") or 0.0) for f in new)
-            exit_ms = max(int(f["time"]) for f in new)
-            oids = sorted({f["oid"] for f in new if f.get("oid") is not None})
-            tids = [f.get("tid") for f in new]
+                resolved = True
+                other = [f for f in other if f not in late]
+                stop = [f for f in stop if f not in late]
+        if matched:
+            return "recorded" if resolved else "none"
+
+        groups = []
+        if mine:
+            groups.append((mine, None, True))
+        elif pending and response_fills:
+            groups.append((None, None, True))
+        if other:
+            groups.append((other, "exchange_close" if pending else reason, False))
+        if stop:
+            groups.append((stop, "sl_exchange", False))
+        if not groups:
+            if resolved:
+                return "recorded"
+            if not pending and response_fills:
+                groups.append((None, reason, False))
+            else:
+                return "unavailable" if fills is None else "pending"
+        groups.sort(key=lambda g: min(int(f["time"]) for f in g[0]) if g[0] else 1 << 62)
+        for group, group_reason, is_pending in groups:
+            if self.positions.get(pos.asset) is not pos:
+                break
+            self._record_exit(pos, exch_size, fills, group, response_fills,
+                              group_reason or reason, is_pending)
+        return "recorded"
+
+    def _pending_fills(self, pending: dict, fills: list, response_fills: Optional[list]) -> list:
+        """The fills of the pending exit's own order. A full close owns every
+        non-stop fill (it is meant to sell everything, over several attempts).
+        A partial TP owns only fills of its cloid or of the oid its answer or
+        an order-status query names; if neither can be read, all of them (the
+        old behaviour, which cannot over-sell: the size still comes from fills)."""
+        if not pending or not fills:
+            return []
+        cloid = pending.get("cloid")
+        if pending.get("kind") != "partial" or not cloid:
+            return list(fills)
+        want = str(cloid).lower()
+        oids = {o for _, _, o in response_fills or [] if o is not None}
+        if not oids and not any("cloid" in f for f in fills):
+            status, oid = self._query_order(cloid)
+            if oid is not None:
+                oids.add(oid)
+            elif status is None:
+                return list(fills)
+        return [f for f in fills
+                if str(f.get("cloid") or "").lower() == want or f.get("oid") in oids]
+
+    def _late_fills(self, pos: Position, fills: list) -> list:
+        """Fills of the exit recorded as unresolved: older than its detection,
+        oldest first, up to its size. Fills of the pending exit never qualify."""
+        cap = pos.unresolved_size if pos.unresolved_size is not None else float("inf")
+        dust = self._dust(pos.asset)
+        out, total = [], 0.0
+        for f in sorted(fills, key=lambda f: (int(f["time"]), str(f.get("tid")))):
+            if int(f["time"]) > pos.unresolved_until_ms:
+                continue
+            sz = float(f["sz"])
+            if total + sz > cap + dust:
+                break
+            out.append(f)
+            total += sz
+        return out
+
+    def _record_exit(self, pos: Position, exch_size: Optional[float], fills: Optional[list],
+                     group: Optional[list], response_fills: Optional[list],
+                     reason: Optional[str], is_pending: bool):
+        """Write ONE exit (one order's fills, or the order answer when the
+        history has nothing yet) and bring the position in line, in one save."""
+        dust = self._dust(pos.asset)
+        if group:
+            legs = [(float(f["sz"]), float(f["px"])) for f in group]
+            fee = sum(float(f.get("fee") or 0.0) for f in group)
+            exit_ms = max(int(f["time"]) for f in group)
+            oids = sorted({f["oid"] for f in group if f.get("oid") is not None})
+            tids = [f.get("tid") for f in group]
             source = "fills"
-        elif response_fills:
+        else:
             legs = [(sz, px) for sz, px, _ in response_fills]
             fee = None
             exit_ms = int(time.time() * 1000)
             oids = sorted({o for _, _, o in response_fills if o is not None})
             tids = []
             source = "simulated" if DRY_RUN else "response"
-        else:
-            return "unavailable" if fills is None else "pending"
 
         size = sum(sz for sz, _ in legs)
         vwap = _costs.vwap(legs)
@@ -1569,8 +1660,10 @@ class OrderManager:
         whole = remaining_after <= dust and (exch_size is None or exch_size <= dust)
         final = whole and exch_size is not None
 
-        pending = pos.pending_exit or {}
+        pending = (pos.pending_exit or {}) if is_pending else {}
         seq = pending.get("seq") or pos.exit_seq + 1
+        if pos.pending_exit and not is_pending and seq == pos.pending_exit.get("seq"):
+            seq += 1
         key = f"{pos.position_id}:x{seq}"
         if pos.sl_oid is not None and pos.sl_oid in oids:
             reason = "sl_exchange"          # the resting stop filled, whatever was pending
@@ -1628,17 +1721,19 @@ class OrderManager:
         pos.exit_seq = max(pos.exit_seq, seq)
         pos.last_record_key, pos.last_record_pnl = key, pnl_usd
         pos.unsettled_since_ms = None
-        if pending.get("kind") == "partial" and not (pending.get("last") and not final):
-            pos.tp_hit_count = pending.get("tp_count", pos.tp_hit_count + 1)
-            pos.tp_levels_remaining = pos.tp_levels_remaining[pending.get("tp_index", 0) + 1:]
-            pos.be_stop_pending = bool(pending.get("be")) and not whole
-        pos.pending_exit = None
+        if is_pending:
+            if pending.get("kind") == "partial" and not (pending.get("last") and not final):
+                pos.tp_hit_count = pending.get("tp_count", pos.tp_hit_count + 1)
+                pos.tp_levels_remaining = pos.tp_levels_remaining[pending.get("tp_index", 0) + 1:]
+                pos.be_stop_pending = bool(pending.get("be")) and not whole
+            pos.pending_exit = None
+        elif pos.pending_exit and pos.pending_exit.get("seq", 0) <= pos.exit_seq:
+            pos.pending_exit["seq"] = pos.exit_seq + 1
         self.journal["outbox"].append(item)
         if final:
             self._finish_position(pos, item, reason, save=False)
         self._save_state()
         self._flush_outbox()
-        return "recorded"
 
     def _resolve_unresolved(self, pos: Position, late: list):
         """The fill of an exit recorded as unresolved has turned up: write its
@@ -1669,7 +1764,7 @@ class OrderManager:
             "done": {}})
         pos.seen_tids.extend(f.get("tid") for f in late)
         pos.seen_oids.extend(oids)
-        pos.unresolved_key = pos.unresolved_until_ms = None
+        pos.unresolved_key = pos.unresolved_until_ms = pos.unresolved_size = None
         self._save_state()
         self._alert(f"{pos.asset}: unresolved exit {key} resolved from its late fill "
                     f"({size} @ {vwap})", "exit_resolved")
@@ -1842,7 +1937,7 @@ class OrderManager:
         pos.exit_seq = max(pos.exit_seq, seq)
         pos.pending_exit = None
         pos.unsettled_since_ms = None
-        pos.unresolved_key, pos.unresolved_until_ms = key, now
+        pos.unresolved_key, pos.unresolved_until_ms, pos.unresolved_size = key, now, missing
         self.journal["outbox"].append(item)
         if exch_size <= self._dust(pos.asset):
             self._finish_position(pos, item, reason, save=False)
