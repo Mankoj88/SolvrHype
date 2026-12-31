@@ -29,6 +29,12 @@ from notifications.telegram import (
 )
 from monitoring.performance import run_weekly_report
 
+# Fill audit (monitoring/fill_audit.py): read-only comparison of the exchange
+# fill history with the trades table. The lookback overlaps the interval so a
+# missed run is covered by the next one.
+FILL_AUDIT_INTERVAL_HOURS = 6
+FILL_AUDIT_LOOKBACK_HOURS = 48
+
 
 # Setup logging
 logger.add(
@@ -109,6 +115,10 @@ class Solvira:
         while True:
             try:
                 async with self.state_lock:
+                    # Every cycle, positions or not: record exits the bot did not
+                    # send (a hard SL between cycles, a lost answer), resolve entry
+                    # intents, adopt orphans, protect positions without a stop.
+                    self.order_manager.sync_with_exchange()
                     if self.order_manager.positions:
                         assets = list(self.order_manager.positions.keys())
                         current_prices = self.get_current_prices(assets)
@@ -157,6 +167,25 @@ class Solvira:
             logger.exception(f"Periodic reconcile crashed (loop continues): {e}")
             try:
                 notify_critical_error(str(e), error_type="periodic_reconcile")
+            except Exception:
+                pass
+
+    def _fill_audit_job(self):
+        """Compare the exchange fill history with the trades table and alert on
+        missing, duplicate or mismatched rows. Reads the exchange through the
+        info client only; never sends an order and never raises."""
+        if DRY_RUN:
+            return
+        try:
+            from monitoring import fill_audit
+            info = self.order_manager.info
+            since = int(time.time() * 1000) - FILL_AUDIT_LOOKBACK_HOURS * 3600 * 1000
+            fill_audit.run_audit(HYPERLIQUID_ACCOUNT, since,
+                                 post=lambda payload: info.post("/info", payload))
+        except Exception as e:
+            logger.exception(f"Fill audit failed: {e}")
+            try:
+                notify_critical_error(f"Fill audit failed: {e}", error_type="fill_audit")
             except Exception:
                 pass
 
@@ -254,6 +283,7 @@ class Solvira:
         schedule.every().day.at("23:59").do(self._daily_summary_job)
         schedule.every().monday.at("09:00").do(self._weekly_review_job)
         schedule.every().day.at("00:05").do(self._daily_snapshot_job)
+        schedule.every(FILL_AUDIT_INTERVAL_HOURS).hours.do(self._fill_audit_job)
         schedule_thread = threading.Thread(target=self._run_schedule_loop, daemon=True, name="schedule-loop")
         schedule_thread.start()
 

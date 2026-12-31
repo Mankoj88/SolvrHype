@@ -122,8 +122,10 @@ def row_net_pnl(row: dict) -> tuple:
 
     'fills'  : live row with a recorded entry fill (entry_price = avgPx on the
                live path) and exit fill (exit_fill_px) → from fills.
-    'logged' : fallback to logged pnl_usd (computed from the decision mid, so it
-               excludes exit slippage) minus fees_usd.
+    'logged' : fallback to logged pnl_usd minus fees_usd. From schema v5 on
+               pnl_usd is computed from the exit fill VWAP (so both paths agree);
+               on older rows it came from the decision mid and excludes exit
+               slippage.
     Funding is not in the trades table; the weekly report adds it from the
     exchange's funding history where available.
     """

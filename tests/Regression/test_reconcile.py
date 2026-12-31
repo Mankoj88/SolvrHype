@@ -18,8 +18,9 @@ Two behaviours are pinned here:
    fire once the interval elapses, and a reconcile failure must never crash the
    loop.
 
-Plus orphan adoption (exchange-only → state) and ghost cleanup (state-only →
-removed, NO DB close row, alert only).
+Plus orphan adoption (exchange-only → state) and ghost settlement (state-only →
+recorded from the exchange fill, or an unresolved record plus alert when no
+fill exists; never an invented price).
 
 Harness: object.__new__(OrderManager) / object.__new__(Solvira), the established
 pattern in this repo.
@@ -51,13 +52,18 @@ def _empty_state():
     return {"marginSummary": {"accountValue": "1000.0"}, "assetPositions": []}
 
 
-def _sl_order(coin="BTC", oid=888):
-    """A live resting reduce-only trigger (stop-loss) order, frontend shape."""
-    return {
+def _sl_order(coin="BTC", oid=888, bot=True):
+    """A live resting reduce-only trigger (stop-loss) order, frontend shape.
+    The bot's own stops carry a cloid with BOT_STOP_CLOID_PREFIX."""
+    from execution.order_manager import _new_stop_cloid
+    o = {
         "coin": coin, "oid": oid, "reduceOnly": True, "isTrigger": True,
         "orderType": "Stop Market", "side": "A", "sz": "0.4",
         "triggerPx": "95.0", "limitPx": "95.0",
     }
+    if bot:
+        o["cloid"] = _new_stop_cloid()
+    return o
 
 
 @pytest.fixture
@@ -116,6 +122,19 @@ def test_live_sl_adopted_not_replaced(monkeypatch, make_om):
     om.exchange.cancel.assert_not_called()        # core: no blank/cancel
 
 
+def test_trigger_the_bot_did_not_place_is_never_adopted(monkeypatch, make_om):
+    """The owner's own reduce-only stop on the coin is not the position's
+    stop: the bot places its own and never cancels the owner's."""
+    monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
+    om = make_om(user_state=_open_state(), open_orders=[_sl_order(oid=888, bot=False)])
+
+    om._reconcile_with_exchange(periodic=True)
+
+    assert om.positions["BTC"].sl_oid == 4242, "places the bot's own stop"
+    om._place_stop_loss.assert_called_once()
+    om.exchange.cancel.assert_not_called()
+
+
 def test_no_live_sl_places_one(monkeypatch, make_om):
     """No live SL on the exchange → reconcile places exactly one and stores the
     returned oid."""
@@ -171,22 +190,60 @@ def test_exchange_orphan_adopted_and_alerts(monkeypatch, make_om):
     assert any("orphan" in str(c.args[0]).lower() for c in alert.call_args_list)
 
 
-def test_state_ghost_removed_no_db_row(monkeypatch, make_om):
-    """A position in state but NOT on the exchange is removed + alerted, and NO DB
-    close row is written (real exit unknown)."""
+# Replaced test_state_ghost_removed_no_db_row (audit finding 4). That test pinned
+# the old behaviour: a position that left the exchange between loops, or while
+# the bot was down, was dropped as a "ghost" with no DB row, so every hard-SL
+# loss went unrecorded and never reached the loss limits. Now the exit is
+# recovered from the exchange fill history. Only when no fill exists is it kept
+# as a visible unresolved record plus an alert, still with no invented price.
+
+def _sl_fill(px="94.5", sz="0.4", oid=888, tid=1):
+    return {"coin": "BTC", "px": px, "sz": sz, "side": "A", "dir": "Close Long",
+            "time": int(time.time() * 1000), "startPosition": sz, "oid": oid,
+            "tid": tid, "fee": "0.017", "feeToken": "USDC", "hash": "0x1",
+            "crossed": True, "closedPnl": "-2.2"}
+
+
+def test_ghost_with_sl_fill_is_recorded_from_the_fill(monkeypatch, make_om, tmp_path):
+    from monitoring import trade_logger
+    import sqlite3
     monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
-    alert = MagicMock()
-    log_trade = MagicMock()
-    monkeypatch.setattr("notifications.telegram.notify_critical_error", alert)
-    monkeypatch.setattr("monitoring.trade_logger.log_trade", log_trade)
-    om = make_om(user_state=_empty_state())  # BTC in state, nothing on exchange
+    trade_logger.init_db()
+    health = MagicMock()
+    monkeypatch.setattr("monitoring.health.HealthMonitor", MagicMock(return_value=health))
+    om = make_om(user_state=_empty_state())   # BTC in state, gone on the exchange
+    om.positions["BTC"].sl_oid = 888          # its resting hard SL filled
+    om.info.user_fills_by_time = MagicMock(return_value=[_sl_fill(oid=888)])
 
     om._reconcile_with_exchange(periodic=True)
+    om._reconcile_with_exchange(periodic=True)  # a second pass must not add anything
 
-    assert "BTC" not in om.positions, "ghost must be removed from state"
-    log_trade.assert_not_called()                  # core: NO fabricated DB close row
-    assert alert.called, "ghost cleanup must fire a Telegram alert"
-    assert any("ghost" in str(c.args[0]).lower() for c in alert.call_args_list)
+    assert "BTC" not in om.positions
+    with sqlite3.connect(trade_logger.DB_PATH) as c:
+        rows = c.execute("SELECT exit_price, size_coin, exit_price_source, exit_reason "
+                         "FROM trades").fetchall()
+    assert rows == [(94.5, 0.4, "fills", "sl_exchange")]
+    assert health.on_trade_close.call_count == 1
+
+
+def test_ghost_without_any_fill_is_an_unresolved_alerted_record(monkeypatch, make_om):
+    from monitoring import trade_logger
+    import sqlite3
+    monkeypatch.setattr("execution.order_manager.DRY_RUN", False)
+    trade_logger.init_db()
+    alert = MagicMock()
+    monkeypatch.setattr("notifications.telegram.notify_critical_error", alert)
+    om = make_om(user_state=_empty_state())
+    om.info.user_fills_by_time = MagicMock(return_value=[])
+
+    om._reconcile_with_exchange(periodic=False)   # startup: the bot was down
+
+    assert "BTC" not in om.positions, "an exit with no fill is not managed any more"
+    with sqlite3.connect(trade_logger.DB_PATH) as c:
+        assert c.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 0  # no invented price
+        unresolved = c.execute("SELECT asset, status FROM unresolved_exits").fetchall()
+    assert unresolved == [("BTC", "open")]
+    assert alert.called
 
 
 # ---------------------------------------------------------------------------
@@ -255,3 +312,55 @@ def test_periodic_failure_does_not_crash_loop(monkeypatch):
     bot._maybe_periodic_reconcile()
 
     bot.order_manager._reconcile_with_exchange.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Audit finding 4: exits the bot did not send are found every cycle, not only
+# by the reconcile every RECONCILE_INTERVAL_MIN.
+# ---------------------------------------------------------------------------
+
+def _one_loop_iteration(bot):
+    import asyncio
+
+    async def stop(_):
+        raise asyncio.CancelledError
+    bot.state_lock = asyncio.Lock()
+    bot.health = MagicMock()
+    bot.get_current_prices = MagicMock(return_value={})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("main.asyncio.sleep", stop)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(bot.position_management_loop())
+
+
+@pytest.mark.parametrize("held", [{}, {"BTC": object()}])
+def test_every_cycle_syncs_with_the_exchange_before_managing(held):
+    bot = _make_bot()
+    order = []
+    bot.order_manager.positions = dict(held)
+    bot.order_manager.sync_with_exchange = MagicMock(side_effect=lambda: order.append("sync"))
+    bot.order_manager.manage_open_positions = MagicMock(
+        side_effect=lambda *a, **k: order.append("manage"))
+
+    _one_loop_iteration(bot)
+
+    assert order == (["sync", "manage"] if held else ["sync"])
+
+
+def test_fill_audit_job_reads_only_and_never_raises(monkeypatch):
+    import main
+    bot = _make_bot()
+    seen = {}
+
+    def fake_audit(account, since_ms, post=None, **kw):
+        seen["post"] = post
+        raise RuntimeError("api down")
+    monkeypatch.setattr("monitoring.fill_audit.run_audit", fake_audit)
+    monkeypatch.setattr(main, "DRY_RUN", False)
+    monkeypatch.setattr(main, "notify_critical_error", MagicMock())
+
+    bot._fill_audit_job()                       # must not raise
+
+    seen["post"]({"type": "userFillsByTime"})
+    bot.order_manager.info.post.assert_called_once_with("/info", {"type": "userFillsByTime"})
+    assert bot.order_manager.exchange.method_calls == []

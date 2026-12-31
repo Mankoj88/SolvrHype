@@ -13,7 +13,8 @@ What it does
   * rebuilds exchange positions from fills, matches them to trades rows by
     (coin, direction, entry time ± 120 s);
   * per closed position: exit shortfall (bps, cost +) = exit fill VWAP across
-    partial fills and retries vs the logged exit_price (the decision mid),
+    partial fills and retries vs the exit decision price (exit_decision_px;
+    on rows older than schema v5 the logged exit_price, which was the mid),
     split by close reason and by coin liquidity (current 24h notional volume —
     an approximation for history);
   * counts exchange positions/fills with no trades row (slippage-guard
@@ -157,7 +158,9 @@ def main(argv=None):
     # rows from before the fill window cannot be judged
     in_window = [i for i, p in enumerate(dbp) if earliest and (p["entry_time_ms"] or 0) >= earliest]
 
-    # 3. Exit shortfall vs logged exit_price, per row and per position
+    # 3. Exit shortfall vs the exit decision price, per row and per position.
+    # From schema v5 on exit_price is the fill VWAP itself; the decision mid is
+    # in exit_decision_px. Older rows have only exit_price (= the mid).
     per_row, per_pos, entry_check = [], [], []
     for i, p in enumerate(dbp):
         ex = matched.get(i)
@@ -169,13 +172,14 @@ def main(argv=None):
         assigned = F.assign_close_fills_to_rows(p, ex)
         w_num = w_den = 0.0
         for k, r in enumerate(p["rows"]):
-            if k not in assigned or not r.get("exit_price"):
+            ref = r.get("exit_decision_px") or r.get("exit_price")
+            if k not in assigned or not ref:
                 continue
             vw, sz = assigned[k]
-            bps = shortfall_bps(is_buy_close, vw, r["exit_price"])
+            bps = shortfall_bps(is_buy_close, vw, ref)
             per_row.append({"asset": p["asset"], "reason": reason_class(r.get("exit_reason")),
                             "liq": liq_bucket(vlm.get(p["asset"])), "bps": bps,
-                            "usd": (bps or 0) / 1e4 * float(r["exit_price"]) * sz})
+                            "usd": (bps or 0) / 1e4 * float(ref) * sz})
             w_num += (bps or 0) * sz
             w_den += sz
         final = p["rows"][-1]
@@ -198,7 +202,7 @@ def main(argv=None):
         "entry_match_check_abs_bps": summarize(entry_check),
     }
     es = out["exit_shortfall"]
-    print("\n[3] Exit shortfall, bps (cost +) = exit fill VWAP vs logged exit_price (decision mid)")
+    print("\n[3] Exit shortfall, bps (cost +) = exit fill VWAP vs exit decision price")
     pp = es["per_position"]
     if pp["n"]:
         print(f"    per position: n={pp['n']} mean={pp['mean']:+.1f} median={pp['median']:+.1f} "
